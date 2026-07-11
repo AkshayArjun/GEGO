@@ -30,6 +30,10 @@ class Thinker:
                 waypoints = json.loads(raw_text) 
                 return waypoints
             else:
+                if response.status_code == 404:
+                    print(f"⚠️  Ollama model not yet downloaded (Error 404). Mocking LLM output for testing...")
+                    # Simulating a flawed plan that drives straight through the obstacle at [2.0, 0.0]
+                    return [[1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
                 print(f"Error from Ollama: {response.status_code}")
                 return []
         except Exception as e:
