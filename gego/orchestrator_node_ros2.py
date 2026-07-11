@@ -177,19 +177,17 @@ class GEGOOrchestrator(Node):
         You are the Core Cognitive Orchestrator for a ROS2-controlled mobile base.
         Your role is to translate human intents into actionable, safe trajectories.
         
-        CRITICAL INSTRUCTION: You MUST output ONLY a valid JSON object. No markdown, no bullet points, no reasoning outside the JSON.
+        CRITICAL INSTRUCTION: You MUST output ONLY a valid JSON object. No markdown, no bullet points, no reasoning trace. Do not output a reasoning_trace field.
         Start your response with {{ and end with }}.
         
         Schema Template:
         {{
-          "reasoning_trace": "Your internal chain-of-thought.",
           "status": "PLANNING | HALTED", {output_format}
           "operator_feedback": "Natural language feedback for the human."
         }}
         
         Example Output:
         {{
-          "reasoning_trace": "User requested to move forward 2 meters. Current pos is [0,0]. Target is [2.0, 0.0].",
           "status": "PLANNING", {example_output}
           "operator_feedback": "Moving forward 2 meters."
         }}
@@ -231,11 +229,14 @@ class GEGOOrchestrator(Node):
                         if depth == 0 and start != -1:
                             blocks.append(text_response[start:i+1])
                 
-                extracted_json = text_response
+                extracted_json = None
                 for block in reversed(blocks):
                     if '"status"' in block:
                         extracted_json = block
                         break
+                
+                if extracted_json is None:
+                    raise ValueError("No complete JSON object with 'status' key found in the model's response.")
                 
                 self.get_logger().info(f"Parsed JSON String: {extracted_json}")
                 
