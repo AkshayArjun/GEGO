@@ -2,22 +2,27 @@ import requests
 import json
 
 class Thinker:
-    def __init__(self):
+    def __init__(self, robot_profile):
         self.url = "http://localhost:11434/api/generate"
         self.model = "gemma2:2b"
+        self.robot_profile = robot_profile
         
-        self.system_prompt = """
-        You are a precise robotic trajectory planner. 
-        You will receive a user command and obstacle coordinates.
-        You MUST output ONLY a valid JSON array of [x, y] floats representing waypoints.
+        self.system_prompt = f"""
+        You are a precise robotic controller. You are controlling a {robot_profile['name']} ({robot_profile['type']}).
+        The action space is: {robot_profile['action_space']}. {robot_profile['description']}
+        
+        You will receive a user command, current state [x, y, theta], and obstacle coordinates.
+        You MUST output ONLY a valid JSON array of action chunks. Each chunk is an array of values mapping to the action space.
+        Example output for a differential drive: [[0.5, 0.0], [0.5, 0.1], [0.0, 0.5]]
         Do not output any markdown, conversational text, or explanations.
-        Example output: [[1.0, 0.0], [2.0, 0.5], [3.0, 0.0]]
         """
 
-    def generate_plan(self, user_command):
+    def generate_plan(self, user_command, current_state, obstacles):
+        prompt = f"Command: {user_command}\nCurrent State [x, y, theta (radians)]: {current_state}\nObstacles: {obstacles}"
+        
         payload = {
             "model": self.model,
-            "prompt": user_command,
+            "prompt": prompt,
             "system": self.system_prompt,
             "stream": False,
             "format": "json" 
@@ -28,7 +33,7 @@ class Thinker:
             if response.status_code == 200:
                 raw_text = response.json()['response']
                 parsed = json.loads(raw_text) 
-                # Handle case where LLM wraps the array in an object (e.g., {"waypoints": [...]})
+                # Handle case where LLM wraps the array in an object (e.g., {"actions": [...]})
                 if isinstance(parsed, dict):
                     # Try to find the list values
                     for val in parsed.values():
@@ -42,10 +47,3 @@ class Thinker:
         except Exception as e:
             print(f"Failed to connect to Ollama. Is it running? Error: {e}")
             return []
-
-if __name__ == "__main__":
-    brain = Thinker()
-    command = "The robot is at [0,0]. Move to [5,0]. There is an obstacle at [2,0]."
-    print("Thinking...")
-    plan = brain.generate_plan(command)
-    print(f"Final Waypoints: {plan}")

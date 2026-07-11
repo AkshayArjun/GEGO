@@ -2,59 +2,77 @@ import math
 import copy
 
 class Bouncer:
-    def __init__(self, obstacles=None):
-        # obstacles should be a list of dicts: [{"x": 2.0, "y": 0.0, "radius": 0.5}]
+    def __init__(self, robot_profile, obstacles=None):
+        self.robot_profile = robot_profile
         self.obstacles = obstacles if obstacles else []
-        self.safety_margin = 0.1 # Extra padding around obstacles
+        self.safety_margin = 0.15 # Extra padding around obstacles
+        self.dt = 0.5 # Time horizon simulated for each action chunk (seconds)
 
     def update_obstacles(self, new_obstacles):
         self.obstacles = new_obstacles
 
-    def validate_and_repair(self, planned_waypoints):
-        if not planned_waypoints:
-            return []
+    def _kinematic_forward(self, state, action):
+        """ 
+        Feed-forward unicycle model for a differential drive robot.
+        state = [x, y, theta]
+        action = [v, omega]
+        """
+        x, y, theta = state
+        v, omega = action
+        
+        # Simple Euler integration
+        new_theta = theta + (omega * self.dt)
+        new_x = x + (v * math.cos(theta) * self.dt)
+        new_y = y + (v * math.sin(theta) * self.dt)
+        
+        return [new_x, new_y, new_theta]
 
-        safe_waypoints = []
-        
-        # Deep copy to avoid mutating the original LLM output directly if we need it later
-        waypoints = copy.deepcopy(planned_waypoints)
-        
-        for wp in waypoints:
-            safe_wp = wp
+    def validate_and_repair(self, current_state, planned_actions):
+        if not planned_actions:
+            return []
             
+        if self.robot_profile.get("type") != "differential_drive":
+            print(f"[WARN] Bouncer kinematic model for {self.robot_profile.get('type')} is not implemented yet. Passing through.")
+            return planned_actions
+
+        safe_actions = []
+        
+        # Deep copy to avoid mutating the originals
+        state = copy.deepcopy(current_state)
+        actions = copy.deepcopy(planned_actions)
+        
+        for action in actions:
+            # Ensure action has exactly two elements [v, omega]
+            if len(action) < 2:
+                continue
+                
+            v = float(action[0])
+            omega = float(action[1])
+            
+            # 1. Predict the future state if we execute this action chunk
+            next_state = self._kinematic_forward(state, [v, omega])
+            
+            # 2. Check if this future state violates any obstacle's Control Barrier Function (CBF)
             for obs in self.obstacles:
-                # Calculate distance between waypoint and obstacle center
-                dist = math.dist(safe_wp, [obs["x"], obs["y"]])
+                # Euclidean distance from predicted position to obstacle center
+                dist = math.dist([next_state[0], next_state[1]], [obs["x"], obs["y"]])
                 required_safe_dist = obs["radius"] + self.safety_margin
                 
                 # The CBF Check: h(x) >= 0 (Distance must be greater than safe radius)
                 if dist < required_safe_dist:
-                    print(f"[CBF WARN] Unsafe waypoint detected at {wp}. Repairing...")
+                    print(f"[CBF WARN] Predicted collision at x:{round(next_state[0],2)}, y:{round(next_state[1],2)}! Applying braking constraint.")
                     
-                    # The Repair: Push the point radially outward to the safe boundary
-                    # Calculate angle from obstacle to the unsafe point
-                    angle = math.atan2(safe_wp[1] - obs["y"], safe_wp[0] - obs["x"])
-                    
-                    # Calculate new safe coordinates
-                    safe_wp[0] = obs["x"] + (required_safe_dist * math.cos(angle))
-                    safe_wp[1] = obs["y"] + (required_safe_dist * math.sin(angle))
-                    
-                    # Round to 3 decimal places for clean ROS consumption
-                    safe_wp[0] = round(safe_wp[0], 3)
-                    safe_wp[1] = round(safe_wp[1], 3)
-                    
-            safe_waypoints.append(safe_wp)
+                    # 3. The Repair: For a differential drive, the safest immediate CBF fallback 
+                    # is to zero the linear velocity (brake) to prevent forward collision.
+                    # A more advanced QP solver would smoothly adjust v and omega.
+                    v = 0.0
+                    omega = 0.0 
+                    break # Already unsafe, no need to check other obstacles
             
-        return safe_waypoints
-
-if __name__ == "__main__":
-    # Test the Bouncer
-    my_obstacles = [{"x": 2.0, "y": 0.0, "radius": 0.5}]
-    safety_filter = Bouncer(obstacles=my_obstacles)
-    
-    # A flawed LLM trajectory that drives straight through the obstacle
-    dangerous_plan = [[1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
-    
-    print(f"Dangerous Plan: {dangerous_plan}")
-    safe_plan = safety_filter.validate_and_repair(dangerous_plan)
-    print(f"Safe Plan:      {safe_plan}")
+            safe_action = [v, omega]
+            safe_actions.append(safe_action)
+            
+            # 4. Advance the simulation state using the *safe* action for the next loop iteration
+            state = self._kinematic_forward(state, safe_action)
+            
+        return safe_actions
