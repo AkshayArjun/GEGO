@@ -1,78 +1,66 @@
 import math
 import copy
+from core import State, MacroAction, Obstacle, RobotProfile
+from typing import List
+import logging
 
-class Bouncer:
-    def __init__(self, robot_profile, obstacles=None):
-        self.robot_profile = robot_profile
-        self.obstacles = obstacles if obstacles else []
-        self.safety_margin = 0.15 # Extra padding around obstacles
-        self.dt = 0.5 # Time horizon simulated for each action chunk (seconds)
+logger = logging.getLogger(__name__)
 
-    def update_obstacles(self, new_obstacles):
-        self.obstacles = new_obstacles
+class CBFFilter:
+    """
+    Mathematical Safety Layer using Control Barrier Functions.
+    Feed-forwards macro-actions at the specified Hz to ensure the entire trajectory is safe.
+    """
+    def __init__(self, profile: RobotProfile, obstacles: List[Obstacle]):
+        self.profile = profile
+        self.obstacles = obstacles
+        self.safety_margin = 0.15 
+        self.dt = 1.0 / profile.control_rate_hz 
 
-    def _kinematic_forward(self, state, action):
-        """ 
-        Feed-forward unicycle model for a differential drive robot.
-        state = [x, y, theta]
-        action = [v, omega]
-        """
-        x, y, theta = state
-        v, omega = action
-        
-        # Simple Euler integration
-        new_theta = theta + (omega * self.dt)
-        new_x = x + (v * math.cos(theta) * self.dt)
-        new_y = y + (v * math.sin(theta) * self.dt)
-        
-        return [new_x, new_y, new_theta]
+    def _kinematic_forward(self, state: State, v: float, omega: float) -> State:
+        # Unicycle model integration
+        new_theta = state.theta + (omega * self.dt)
+        new_x = state.x + (v * math.cos(state.theta) * self.dt)
+        new_y = state.y + (v * math.sin(state.theta) * self.dt)
+        return State(new_x, new_y, new_theta)
 
-    def validate_and_repair(self, current_state, planned_actions):
-        if not planned_actions:
-            return []
-            
-        if self.robot_profile.get("type") != "differential_drive":
-            print(f"[WARN] Bouncer kinematic model for {self.robot_profile.get('type')} is not implemented yet. Passing through.")
-            return planned_actions
-
+    def validate_and_repair(self, current_state: State, planned_actions: List[MacroAction]) -> List[MacroAction]:
         safe_actions = []
-        
-        # Deep copy to avoid mutating the originals
         state = copy.deepcopy(current_state)
-        actions = copy.deepcopy(planned_actions)
         
-        for action in actions:
-            # Ensure action has exactly two elements [v, omega]
-            if len(action) < 2:
-                continue
-                
-            v = float(action[0])
-            omega = float(action[1])
+        for macro in planned_actions:
+            v, omega = macro.v, macro.omega
+            safe_duration = 0.0
+            ticks = int(macro.duration * self.profile.control_rate_hz)
             
-            # 1. Predict the future state if we execute this action chunk
-            next_state = self._kinematic_forward(state, [v, omega])
+            collision_detected = False
             
-            # 2. Check if this future state violates any obstacle's Control Barrier Function (CBF)
-            for obs in self.obstacles:
-                # Euclidean distance from predicted position to obstacle center
-                dist = math.dist([next_state[0], next_state[1]], [obs["x"], obs["y"]])
-                required_safe_dist = obs["radius"] + self.safety_margin
+            for _ in range(ticks):
+                next_state = self._kinematic_forward(state, v, omega)
                 
-                # The CBF Check: h(x) >= 0 (Distance must be greater than safe radius)
-                if dist < required_safe_dist:
-                    print(f"[CBF WARN] Predicted collision at x:{round(next_state[0],2)}, y:{round(next_state[1],2)}! Applying braking constraint.")
+                # Check CBF violation
+                for obs in self.obstacles:
+                    dist = math.dist([next_state.x, next_state.y], [obs.x, obs.y])
+                    if dist < (obs.radius + self.safety_margin):
+                        collision_detected = True
+                        break
+                        
+                if collision_detected:
+                    logger.warning(f"[CBF] Predicted collision at x:{round(next_state.x, 2)}, y:{round(next_state.y, 2)}! Truncating Macro Action.")
+                    # Repair: For differential drive, we zero velocity if a collision is imminent.
+                    # We append the safe portion of the action we've simulated so far.
+                    if safe_duration > 0:
+                        safe_actions.append(MacroAction(v, omega, safe_duration))
+                    # And insert a braking action for the remaining duration
+                    safe_actions.append(MacroAction(0.0, omega, macro.duration - safe_duration))
+                    # Update state to reflect braking
+                    state = self._kinematic_forward(state, 0.0, omega)
+                    break 
+                else:
+                    safe_duration += self.dt
+                    state = next_state
                     
-                    # 3. The Repair: For a differential drive, the safest immediate CBF fallback 
-                    # is to zero the linear velocity (brake) to prevent forward collision.
-                    # A more advanced QP solver would smoothly adjust v and omega.
-                    v = 0.0
-                    omega = 0.0 
-                    break # Already unsafe, no need to check other obstacles
-            
-            safe_action = [v, omega]
-            safe_actions.append(safe_action)
-            
-            # 4. Advance the simulation state using the *safe* action for the next loop iteration
-            state = self._kinematic_forward(state, safe_action)
-            
+            if not collision_detected:
+                safe_actions.append(macro)
+                
         return safe_actions

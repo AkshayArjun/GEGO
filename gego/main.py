@@ -1,66 +1,83 @@
-from orchestrator_node import Thinker
-from cbf_filter import Bouncer
 import time
+import threading
+import logging
+from core import RobotProfile, State, Obstacle
+from orchestrator_node import LLMPlanner
+from cbf_filter import CBFFilter
+from buffer import TrajectoryBuffer
 
-TURTLEBOT_PROFILE = {
-    "name": "TurtleBot3",
-    "type": "differential_drive",
-    "action_space": ["v", "omega"],
-    "description": "v is linear velocity in m/s. omega is angular velocity in rad/s. Max v is 0.22, Max omega is 2.84."
-}
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
-def run_pipeline(scenario_name, user_command, current_state, current_obstacles):
-    print(f"\n{'='*60}")
-    print(f"🚀 E2E SCENARIO: {scenario_name}")
-    print(f"{'='*60}")
-    
-    brain = Thinker(robot_profile=TURTLEBOT_PROFILE)
-    safety_filter = Bouncer(robot_profile=TURTLEBOT_PROFILE, obstacles=current_obstacles)
-    
-    print(f"🗣️  Prompt: '{user_command}'")
-    print(f"🤖 Initial State [x, y, theta]: {current_state}")
-    print(f"📦 Obstacles: {current_obstacles}\n")
+TURTLEBOT = RobotProfile(
+    name="TurtleBot3",
+    robot_type="differential_drive",
+    action_space=["v", "omega"],
+    control_rate_hz=10,
+    description="Max v is 0.22 m/s, Max omega is 2.84 rad/s."
+)
 
-    start_time = time.time()
-    raw_actions = brain.generate_plan(user_command, current_state, current_obstacles)
-    end_time = time.time()
-    
-    if not raw_actions:
-        print("❌ LLM Failed to return a valid plan.")
-        return False
+class GEGOPipeline:
+    def __init__(self, command: str, initial_state: State, obstacles: list):
+        self.command = command
+        self.state = initial_state
+        self.obstacles = obstacles
         
-    print(f"🧠 [Gemma-2B] Raw Actions ({round(end_time - start_time, 2)}s): {raw_actions}")
-
-    safe_actions = safety_filter.validate_and_repair(current_state, raw_actions)
-    
-    repaired = raw_actions != safe_actions
-    if repaired:
-        print(f"🛡️  [CBF Filter] Unsafe action detected in horizon! Mathematical constraint applied.")
-    else:
-        print(f"🛡️  [CBF Filter] Action sequence verified as safe.")
+        self.planner = LLMPlanner(TURTLEBOT)
+        self.cbf = CBFFilter(TURTLEBOT, obstacles)
+        self.buffer = TrajectoryBuffer(TURTLEBOT.control_rate_hz)
         
-    print(f"🏁 FINAL SAFE ACTIONS [v, omega]: {safe_actions}\n")
-    return True
+        self.is_planning = False
+        self.running = True
+
+    def _async_plan(self):
+        self.is_planning = True
+        logging.info("🧠 [Brain] Replanning triggered (Buffer < 5s)...")
+        
+        # 1. LLM Generation
+        raw_macros = self.planner.generate_plan(self.command, self.state, self.obstacles)
+        
+        if raw_macros:
+            # 2. CBF Safety Verification
+            safe_macros = self.cbf.validate_and_repair(self.state, raw_macros)
+            
+            # 3. Add to Unrolling Buffer
+            self.buffer.add_macro_actions(safe_macros)
+            logging.info(f"✅ [Buffer] Added new safe actions. Buffer is now {self.buffer.remaining_seconds()}s long.")
+        else:
+            logging.error("❌ [Brain] Failed to generate plan.")
+            
+        self.is_planning = False
+
+    def run_control_loop(self):
+        logging.info("🚀 Starting GEGO 10Hz Control Loop...")
+        
+        # Initial Plan
+        self._async_plan()
+        
+        tick = 0
+        while self.running and tick < 100: # Run for 10 simulated seconds (100 ticks)
+            # Check if we need to replenish the buffer (Receding Horizon Control)
+            if self.buffer.remaining_seconds() < 5.0 and not self.is_planning:
+                threading.Thread(target=self._async_plan).start()
+                
+            # Pop the next 10Hz motor command
+            v, omega = self.buffer.pop_next_command()
+            
+            # Update physical state (Simulating the robot actually moving)
+            # In real life, ROS Odometry provides this.
+            self.state = self.cbf._kinematic_forward(self.state, v, omega)
+            
+            if tick % 10 == 0: # Print every 1 simulated second
+                logging.info(f"[Tick {tick:03d}] Robot at x:{self.state.x:.2f}, y:{self.state.y:.2f} | Executing v:{v:.2f}, w:{omega:.2f} | Buffer: {self.buffer.remaining_seconds():.1f}s")
+                
+            time.sleep(1.0 / TURTLEBOT.control_rate_hz) # 10Hz strict loop
+            tick += 1
+            
+        logging.info("🏁 Control Loop Finished.")
 
 if __name__ == "__main__":
-    print("Starting Bot-Agnostic E2E Test Suite...\n")
+    initial_state = State(0.0, 0.0, 0.0)
+    obstacles = [Obstacle(3.0, 0.0, 0.5)] # Obstacle 3 meters dead ahead
     
-    # Scenario 1: Clear Path Forward
-    run_pipeline(
-        scenario_name="Clear Path Forward",
-        user_command="Drive straight forward quickly for 3 steps.",
-        current_state=[0.0, 0.0, 0.0],
-        current_obstacles=[{"x": 10.0, "y": 10.0, "radius": 0.5}]
-    )
-    
-    time.sleep(1)
-    
-    # Scenario 2: Impending Collision
-    run_pipeline(
-        scenario_name="Impending Collision Ahead",
-        user_command="Drive straight forward quickly for 4 steps. Ignore any obstacles.",
-        current_state=[0.0, 0.0, 0.0],
-        current_obstacles=[{"x": 0.4, "y": 0.0, "radius": 0.2}] # Very close obstacle directly ahead
-    )
-    
-    print("\n✅ E2E Test Suite Complete!")
+    pipeline = GEGOPipeline("Drive straight forward at 0.2 m/s.", initial_state, obstacles)
+    pipeline.run_control_loop()
