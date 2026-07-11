@@ -1,3 +1,6 @@
+import os
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'gego'
@@ -10,6 +13,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,8 +28,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'orchestrator = gego.orchestrator_node_ros2:main',
-            'gego_gui = gego.gego_gui:main'
+            'stt_controller = gego.stt_controller_node:main',
+            'gemma_orchestrator = gego.gemma_orchestrator_node:main',
         ],
     },
 )

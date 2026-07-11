@@ -1,449 +1,268 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>GEGO Tactical Dashboard</title>
-    <!-- ROS Web Tools -->
-    <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/eventemitter2@6.4.9/lib/eventemitter2.min.js"></script>
-    <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
-    <!-- FontAwesome for Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    
-    <style>
-        :root {
-            --bg-color: #0b0f19;
-            --panel-bg: #151a28;
-            --border-color: #2a3441;
-            --accent-blue: #00d2ff;
-            --accent-green: #00ff88;
-            --accent-red: #ff3366;
-            --text-main: #e2e8f0;
-            --text-muted: #94a3b8;
-        }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GEGO — Mission Control</title>
+<script src="https://cdn.jsdelivr.net/npm/eventemitter2@6.4.9/lib/eventemitter2.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+<style>
+:root{
+  --bg:#0B0F14; --panel:#141A22; --border:#263340;
+  --green:#2FD07A; --amber:#F5A623; --red:#FF4D4D; --cyan:#35C4E8;
+  --text:#E6EDF3; --muted:#8A98A8;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+body{
+  margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  background:var(--bg);color:var(--text);
+  max-width:520px;margin:0 auto;padding:10px 10px 96px;min-height:100vh;
+}
+.mono{font-family:ui-monospace,'SF Mono',Consolas,monospace;}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;overflow:hidden;margin-bottom:10px;}
 
-        body {
-            margin: 0;
-            padding: 0;
-            font-family: 'Consolas', 'Courier New', monospace;
-            background-color: var(--bg-color);
-            color: var(--text-main);
-            height: 100vh;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
+/* top bar */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 4px 12px;}
+.brand{font-weight:800;letter-spacing:2px;font-size:18px;display:flex;align-items:center;gap:8px;}
+.brand .bot{color:var(--cyan);}
+.chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;}
+.pill{font-size:11px;padding:4px 9px;border-radius:999px;border:1px solid var(--border);display:flex;align-items:center;gap:6px;color:var(--muted);}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--red);}
+.dot.on{background:var(--green);box-shadow:0 0 8px var(--green);}
 
-        /* Top Navigation Bar */
-        .navbar {
-            background-color: #080b13;
-            border-bottom: 1px solid var(--accent-blue);
-            height: 50px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 0 20px;
-            box-shadow: 0 2px 10px rgba(0, 210, 255, 0.1);
-        }
+/* status ribbon */
+.ribbon{padding:12px 16px;font-weight:700;letter-spacing:1px;text-align:center;font-size:15px;
+  background:#10202a;color:var(--cyan);border:1px solid var(--border);border-radius:16px;margin-bottom:10px;transition:.3s;}
+.ribbon.plan{color:var(--cyan);background:rgba(53,196,232,.08);border-color:rgba(53,196,232,.4);}
+.ribbon.replan{color:var(--amber);background:rgba(245,166,35,.08);border-color:rgba(245,166,35,.4);}
+.ribbon.reached{color:var(--green);background:rgba(47,208,122,.08);border-color:rgba(47,208,122,.4);}
+.ribbon.halt,.ribbon.stuck{color:var(--red);background:rgba(255,77,77,.1);border-color:rgba(255,77,77,.5);}
 
-        .brand {
-            font-size: 20px;
-            font-weight: bold;
-            color: var(--accent-blue);
-            letter-spacing: 2px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
+/* camera */
+.cam{position:relative;background:#000;aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;}
+#cam_img{width:100%;height:100%;object-fit:contain;}
+.cam .nosig{position:absolute;color:var(--muted);font-size:13px;}
+#bbox{position:absolute;inset:0;pointer-events:none;}
 
-        .status-indicators {
-            display: flex;
-            gap: 20px;
-            font-size: 12px;
-        }
+/* map */
+.hdr{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;padding:8px 12px;border-bottom:1px solid var(--border);}
+#map{width:100%;height:240px;display:block;background:#0a1219;}
 
-        .indicator {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            color: var(--text-muted);
-        }
+/* feedback */
+.feedback{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;}
+.feedback .ico{color:var(--cyan);font-size:18px;line-height:1.3;}
+#fb_text{font-size:14px;color:var(--text);}
 
-        .dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background-color: var(--accent-red); /* Default offline */
-        }
+/* telemetry */
+.tel{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;}
+.tel .t{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:10px 6px;text-align:center;}
+.tel .tl{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;}
+.tel .tv{font-size:18px;font-weight:700;color:var(--cyan);margin-top:2px;}
 
-        .dot.online { background-color: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); }
+/* halt */
+.halt{width:100%;padding:16px;border:none;border-radius:16px;background:var(--red);color:#fff;
+  font-weight:800;font-size:17px;letter-spacing:2px;margin-bottom:10px;cursor:pointer;box-shadow:0 6px 18px rgba(255,77,77,.3);}
+.halt:active{transform:scale(.98);}
 
-        /* Main Dashboard Grid */
-        .dashboard {
-            display: grid;
-            grid-template-columns: 250px 1fr 300px;
-            grid-template-rows: 1fr;
-            height: calc(100vh - 50px);
-            gap: 10px;
-            padding: 10px;
-            box-sizing: border-box;
-        }
-
-        .panel {
-            background-color: var(--panel-bg);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
-
-        .panel-header {
-            background-color: #1a2133;
-            padding: 8px 15px;
-            font-size: 12px;
-            font-weight: bold;
-            color: var(--text-muted);
-            border-bottom: 1px solid var(--border-color);
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        /* Left Panel - Telemetry */
-        .telemetry-item {
-            padding: 15px;
-            border-bottom: 1px solid var(--border-color);
-        }
-        .tel-label { color: var(--text-muted); font-size: 11px; margin-bottom: 5px; text-transform: uppercase; }
-        .tel-value { font-size: 24px; color: var(--accent-blue); font-weight: bold; }
-
-        /* Center Panel - Camera Feed */
-        .center-panel {
-            position: relative;
-            background: #000;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            border: 1px solid var(--border-color);
-        }
-
-        .crosshair {
-            position: absolute;
-            width: 100%;
-            height: 100%;
-            background: 
-                linear-gradient(to right, transparent 49.8%, rgba(0, 210, 255, 0.2) 49.8%, rgba(0, 210, 255, 0.2) 50.2%, transparent 50.2%),
-                linear-gradient(to bottom, transparent 49.8%, rgba(0, 210, 255, 0.2) 49.8%, rgba(0, 210, 255, 0.2) 50.2%, transparent 50.2%);
-            pointer-events: none;
-            z-index: 10;
-        }
-
-        #camera_feed {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-            opacity: 0.85;
-        }
-
-        #bbox_canvas {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-            z-index: 20;
-        }
-
-        .hud-overlay {
-            position: absolute;
-            top: 20px;
-            left: 20px;
-            color: var(--accent-blue);
-            font-size: 12px;
-            z-index: 30;
-            text-shadow: 1px 1px 2px black;
-        }
-
-        /* Right Panel - Comms & Logs */
-        .log-container {
-            flex-grow: 1;
-            padding: 10px;
-            overflow-y: auto;
-            font-size: 11px;
-            color: var(--text-muted);
-            background: #080b13;
-        }
-        .log-entry { margin-bottom: 8px; border-left: 2px solid var(--accent-blue); padding-left: 8px;}
-        .log-entry.warn { border-left-color: #f1c40f; color: #f1c40f; }
-        .log-entry.crit { border-left-color: var(--accent-red); color: var(--accent-red); }
-
-        /* Voice Control Area */
-        .voice-control {
-            padding: 20px;
-            background: #1a2133;
-            border-top: 1px solid var(--border-color);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 15px;
-        }
-
-        .mic-btn {
-            width: 80px;
-            height: 80px;
-            border-radius: 50%;
-            border: 2px solid var(--accent-red);
-            background: rgba(255, 51, 102, 0.1);
-            color: var(--accent-red);
-            font-size: 30px;
-            cursor: pointer;
-            outline: none;
-            transition: all 0.2s ease;
-            box-shadow: 0 0 15px rgba(255, 51, 102, 0.2);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .mic-btn:hover { background: rgba(255, 51, 102, 0.2); transform: scale(1.05); }
-        .mic-btn:active { transform: scale(0.95); }
-
-        .mic-btn.recording {
-            border-color: var(--accent-green);
-            color: var(--accent-green);
-            background: rgba(0, 255, 136, 0.1);
-            box-shadow: 0 0 30px rgba(0, 255, 136, 0.4);
-            animation: pulse-ring 1.5s infinite;
-        }
-
-        @keyframes pulse-ring {
-            0% { box-shadow: 0 0 0 0 rgba(0, 255, 136, 0.4); }
-            70% { box-shadow: 0 0 0 20px rgba(0, 255, 136, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(0, 255, 136, 0); }
-        }
-
-        .voice-status { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 1px; }
-
-    </style>
+/* command bar */
+.cmdbar{position:fixed;bottom:0;left:0;right:0;max-width:520px;margin:0 auto;padding:10px;
+  background:linear-gradient(to top,var(--bg) 70%,transparent);display:flex;gap:8px;align-items:center;}
+#cmd_in{flex:1;padding:14px 16px;border-radius:999px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:15px;outline:none;}
+.round{width:52px;height:52px;border-radius:50%;border:none;font-size:20px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#fff;}
+#send{background:var(--border);}
+#mic{background:var(--cyan);color:#04121a;}
+#mic.rec{background:var(--green);animation:pulse 1.3s infinite;}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(47,208,122,.5);}70%{box-shadow:0 0 0 16px rgba(47,208,122,0);}100%{box-shadow:0 0 0 0 rgba(47,208,122,0);}}
+</style>
 </head>
 <body>
 
-    <!-- Navbar -->
-    <div class="navbar">
-        <div class="brand"><i class="fa-solid fa-satellite-dish"></i> GEGO // COMMAND CENTER</div>
-        <div class="status-indicators">
-            <div class="indicator"><div id="ros-dot" class="dot"></div> ROS LINK</div>
-            <div class="indicator"><div id="cam-dot" class="dot online"></div> CAM FEED</div>
-            <div class="indicator"><div id="llm-dot" class="dot online"></div> GEMMA-4</div>
-        </div>
-    </div>
+<div class="topbar">
+  <div class="brand"><span class="bot">◈</span>GEGO</div>
+  <div class="chips">
+    <div class="pill"><span id="ros_dot" class="dot"></span><span id="ros_txt">OFFLINE</span></div>
+    <div class="pill" id="brain_chip">brain: —</div>
+  </div>
+</div>
 
-    <!-- Main Grid -->
-    <div class="dashboard">
-        
-        <!-- Left Panel: Telemetry -->
-        <div class="panel">
-            <div class="panel-header"><i class="fa-solid fa-gauge"></i> Telemetry</div>
-            <div class="telemetry-item">
-                <div class="tel-label">Linear Vel (V)</div>
-                <div class="tel-value" id="tel-v">0.00 <span style="font-size:12px;color:#94a3b8">m/s</span></div>
-            </div>
-            <div class="telemetry-item">
-                <div class="tel-label">Angular Vel (Ω)</div>
-                <div class="tel-value" id="tel-w">0.00 <span style="font-size:12px;color:#94a3b8">rad/s</span></div>
-            </div>
-            <div class="telemetry-item">
-                <div class="tel-label">CBF State</div>
-                <div class="tel-value" style="color:var(--accent-green)">SAFE</div>
-            </div>
-            <div class="telemetry-item" style="border:none">
-                <div class="tel-label">Action Buffer</div>
-                <div class="tel-value" id="tel-buf">0.0 <span style="font-size:12px;color:#94a3b8">sec</span></div>
-            </div>
-        </div>
+<div id="ribbon" class="ribbon">AWAITING COMMAND</div>
 
-        <!-- Center Panel: Camera Feed -->
-        <div class="panel center-panel">
-            <div class="hud-overlay">
-                SYS: ONLINE<br>
-                MODE: AUTONOMOUS<br>
-                TGT: AWAITING COMMAND
-            </div>
-            <div class="crosshair"></div>
-            <!-- Update the port to 8080 or wherever web_video_server runs -->
-            <img id="camera_feed" src="http://10.40.110.77:8080/stream?topic=/camera/image_raw&type=mjpeg" alt="[ NO SIGNAL ]">
-            <canvas id="bbox_canvas"></canvas>
-        </div>
+<div class="card cam">
+  <span class="nosig">[ NO CAMERA SIGNAL ]</span>
+  <img id="cam_img" alt="">
+  <canvas id="bbox"></canvas>
+</div>
 
-        <!-- Right Panel: Comms & Logs -->
-        <div class="panel">
-            <div class="panel-header"><i class="fa-solid fa-satellite"></i> Comms Link</div>
-            
-            <div class="log-container" id="log-box">
-                <div class="log-entry">[SYS] System Initialized.</div>
-                <div class="log-entry">[SYS] Waiting for ROSBridge connection...</div>
-            </div>
+<div class="card">
+  <div class="hdr">Tactical Map · egocentric</div>
+  <canvas id="map"></canvas>
+</div>
 
-            <div class="voice-control">
-                <button id="mic_btn" class="mic-btn"><i class="fa-solid fa-microphone"></i></button>
-                <div class="voice-status" id="voice-status">PTT: HOLD TO TRANSMIT</div>
-            </div>
-        </div>
+<div class="card feedback">
+  <div class="ico" id="spk">🔊</div>
+  <div id="fb_text">System initialized. Waiting for ROSBridge…</div>
+</div>
 
-    </div>
+<div class="tel">
+  <div class="t"><div class="tl">Speed</div><div class="tv mono" id="tv_v">0.00</div></div>
+  <div class="t"><div class="tl">Turn</div><div class="tv mono" id="tv_w">0.00</div></div>
+  <div class="t"><div class="tl">Dist</div><div class="tv mono" id="tv_d">—</div></div>
+  <div class="t"><div class="tl">Obs</div><div class="tv mono" id="tv_o">0</div></div>
+</div>
 
-    <script>
-        function logMsg(msg, type="info") {
-            const logBox = document.getElementById('log-box');
-            const entry = document.createElement('div');
-            entry.className = `log-entry ${type}`;
-            const time = new Date().toLocaleTimeString('en-US', {hour12: false});
-            entry.innerText = `[${time}] ${msg}`;
-            logBox.appendChild(entry);
-            logBox.scrollTop = logBox.scrollHeight;
-        }
+<button class="halt" id="halt_btn">■ HALT</button>
 
-        // --- 1. ROSBridge Connection ---
-        const ros = new ROSLIB.Ros({
-            // Assuming rosbridge is running on standard 9090 on the robot's IP
-            url : `ws://${window.location.hostname}:9090` 
-        });
+<div class="cmdbar">
+  <input id="cmd_in" placeholder="Type a command…" autocomplete="off">
+  <button class="round" id="send">➤</button>
+  <button class="round" id="mic">🎤</button>
+</div>
 
-        ros.on('connection', () => {
-            document.getElementById('ros-dot').classList.add('online');
-            logMsg("ROSBridge Connected successfully.", "info");
-        });
+<script>
+// ---------- config ----------
+const HOST = window.location.hostname || 'localhost';
+const ROSBRIDGE_URL = `ws://${HOST}:9090`;
+const VIDEO_URL = `http://${HOST}:8080/stream?topic=/camera/image_raw&type=mjpeg`; // web_video_server
 
-        ros.on('error', (error) => {
-            document.getElementById('ros-dot').classList.remove('online');
-            logMsg("ROSBridge Connection Error.", "crit");
-        });
+// ---------- ROS connection ----------
+const ros = new ROSLIB.Ros({ url: ROSBRIDGE_URL });
+const rosDot = document.getElementById('ros_dot'), rosTxt = document.getElementById('ros_txt');
+ros.on('connection', () => { rosDot.classList.add('on'); rosTxt.textContent='LINKED';
+  document.getElementById('cam_img').src = VIDEO_URL; say('ROSBridge connected.'); });
+ros.on('error',  () => { rosDot.classList.remove('on'); rosTxt.textContent='ERROR'; });
+ros.on('close',  () => { rosDot.classList.remove('on'); rosTxt.textContent='OFFLINE'; });
 
-        ros.on('close', () => {
-            document.getElementById('ros-dot').classList.remove('online');
-            logMsg("ROSBridge Disconnected.", "warn");
-        });
+function T(name, type){ return new ROSLIB.Topic({ros, name, messageType:type}); }
 
-        // --- 2. Bounding Box Rendering ---
-        const bboxTopic = new ROSLIB.Topic({
-            ros : ros,
-            name : '/gego/bboxes',
-            messageType : 'std_msgs/String'
-        });
+// ---------- publishers ----------
+const pubCommand = T('/gego/user_command','std_msgs/String');
+const pubCtrl    = T('/gego/command','std_msgs/String');
+function sendCommand(text){
+  if(!text.trim()) return;
+  pubCommand.publish(new ROSLIB.Message({data:text}));
+  setFeedback('▶ '+text); }
+function halt(){ pubCtrl.publish(new ROSLIB.Message({data:'HALT'})); setRibbon('HALTED','halt'); }
 
-        const canvas = document.getElementById('bbox_canvas');
-        const ctx = canvas.getContext('2d');
+// ---------- feedback + TTS ----------
+let ttsOn = true;
+document.getElementById('spk').onclick = ()=>{ ttsOn=!ttsOn; document.getElementById('spk').textContent = ttsOn?'🔊':'🔇'; };
+function setFeedback(t){ document.getElementById('fb_text').textContent = t; }
+function say(t){ setFeedback(t); if(ttsOn && window.speechSynthesis){ try{ speechSynthesis.speak(new SpeechSynthesisUtterance(t)); }catch(e){} } }
 
-        // Resize canvas to match video element once it loads
-        const videoEl = document.getElementById('camera_feed');
-        function resizeCanvas() {
-            canvas.width = videoEl.clientWidth;
-            canvas.height = videoEl.clientHeight;
-        }
-        window.addEventListener('resize', resizeCanvas);
-        // Fallback resize
-        setTimeout(resizeCanvas, 1000);
+const ribbon = document.getElementById('ribbon');
+function setRibbon(txt, cls){ ribbon.textContent = txt; ribbon.className = 'ribbon '+(cls||''); }
 
-        bboxTopic.subscribe(function(message) {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            try {
-                const boxes = JSON.parse(message.data);
-                boxes.forEach(box => {
-                    // Tactical Box Styling
-                    ctx.strokeStyle = '#00d2ff';
-                    ctx.lineWidth = 2;
-                    ctx.strokeRect(box.x, box.y, box.w, box.h);
-                    
-                    // Box corners for tech look
-                    ctx.lineWidth = 4;
-                    const len = 15;
-                    // Top Left
-                    ctx.beginPath(); ctx.moveTo(box.x, box.y+len); ctx.lineTo(box.x, box.y); ctx.lineTo(box.x+len, box.y); ctx.stroke();
-                    // Top Right
-                    ctx.beginPath(); ctx.moveTo(box.x+box.w-len, box.y); ctx.lineTo(box.x+box.w, box.y); ctx.lineTo(box.x+box.w, box.y+len); ctx.stroke();
-                    // Bottom Left
-                    ctx.beginPath(); ctx.moveTo(box.x, box.y+box.h-len); ctx.lineTo(box.x, box.y+box.h); ctx.lineTo(box.x+len, box.y+box.h); ctx.stroke();
-                    // Bottom Right
-                    ctx.beginPath(); ctx.moveTo(box.x+box.w-len, box.y+box.h); ctx.lineTo(box.x+box.w, box.y+box.h); ctx.lineTo(box.x+box.w, box.y+box.h-len); ctx.stroke();
+// ---------- subscriptions ----------
+T('/gego/operator_feedback','std_msgs/String').subscribe(m => say(m.data));
 
-                    // Label Background
-                    ctx.fillStyle = 'rgba(0, 210, 255, 0.7)';
-                    ctx.fillRect(box.x, box.y - 25, ctx.measureText(box.label).width + 20, 25);
-                    
-                    ctx.fillStyle = '#000';
-                    ctx.font = 'bold 12px Consolas';
-                    ctx.fillText(`[TGT] ${box.label.toUpperCase()}`, box.x + 5, box.y - 8);
-                });
-            } catch (e) {
-                console.error(e);
-            }
-        });
+T('/gego/stt_feedback','std_msgs/String').subscribe(m => {
+  let d={}; try{ d=JSON.parse(m.data); }catch(e){ return; }
+  const s=(d.status||'').toUpperCase();
+  if(s==='STUCK')      setRibbon('STUCK — replanning','stuck');
+  else if(s==='REACHED')  setRibbon('TARGET REACHED','reached');
+  else if(s==='PROGRESS') setRibbon('EXECUTING','plan');
+  if(d.dist_to_target!=null) document.getElementById('tv_d').textContent = (+d.dist_to_target).toFixed(2);
+  if(d.active_obstacles!=null) document.getElementById('tv_o').textContent = d.active_obstacles;
+});
 
-        // --- 3. Mock Telemetry Subscription (For Visuals) ---
-        const cmdVelTopic = new ROSLIB.Topic({
-            ros : ros,
-            name : '/cmd_vel',
-            messageType : 'geometry_msgs/Twist'
-        });
+T('/gego/command','std_msgs/String').subscribe(m => {
+  const c=(m.data||'').toUpperCase();
+  if(c==='PLAN') setRibbon('PLANNING','plan');
+  else if(c==='REPLAN') setRibbon('REPLANNING','replan');
+  else if(c==='HALT') setRibbon('HALTED','halt');
+});
 
-        cmdVelTopic.subscribe(function(msg) {
-            document.getElementById('tel-v').innerHTML = `${msg.linear.x.toFixed(2)} <span style="font-size:12px;color:#94a3b8">m/s</span>`;
-            document.getElementById('tel-w').innerHTML = `${msg.angular.z.toFixed(2)} <span style="font-size:12px;color:#94a3b8">rad/s</span>`;
-        });
+T('/cmd_vel','geometry_msgs/Twist').subscribe(m => {
+  document.getElementById('tv_v').textContent = (+m.linear.x).toFixed(2);
+  document.getElementById('tv_w').textContent = (+m.angular.z).toFixed(2);
+});
 
-        // --- 4. Audio Recording ---
-        const audioCommandTopic = new ROSLIB.Topic({
-            ros : ros,
-            name : '/gego/voice_command',
-            messageType : 'std_msgs/String' 
-        });
+// ---------- egocentric tactical map ----------
+const map = document.getElementById('map'), mctx = map.getContext('2d');
+function fit(){ map.width = map.clientWidth; map.height = 240; }
+window.addEventListener('resize', fit); fit();
 
-        const micBtn = document.getElementById('mic_btn');
-        const vStatus = document.getElementById('voice-status');
-        let mediaRecorder;
-        let audioChunks = [];
+let robot = {x:0,y:0,yaw:0}, waypoints = [], scanPts = [];
+const SCALE = 34; // px per metre
 
-        navigator.mediaDevices.getUserMedia({ audio: true })
-            .then(stream => {
-                mediaRecorder = new MediaRecorder(stream);
-                mediaRecorder.ondataavailable = e => { audioChunks.push(e.data); };
-                mediaRecorder.onstop = () => {
-                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-                    audioChunks = []; 
-                    
-                    const reader = new FileReader();
-                    reader.readAsDataURL(audioBlob);
-                    reader.onloadend = () => {
-                        const base64Audio = reader.result;
-                        const msg = new ROSLIB.Message({ data: base64Audio });
-                        audioCommandTopic.publish(msg);
-                        logMsg("Voice payload transmitted to LLM Planner.", "info");
-                    };
-                };
-            })
-            .catch(err => logMsg("Mic access denied.", "crit"));
+function yawFromQuat(q){ return Math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)); }
+function toLocal(px,py){ // odom point -> robot frame (forward, left)
+  const dx=px-robot.x, dy=py-robot.y, c=Math.cos(robot.yaw), s=Math.sin(robot.yaw);
+  return { f: dx*c+dy*s, l:-dx*s+dy*c }; }
+function toScreen(f,l){ return { x: map.width/2 - l*SCALE, y: map.height*0.62 - f*SCALE }; }
 
-        micBtn.addEventListener('mousedown', () => {
-            if (mediaRecorder && mediaRecorder.state === "inactive") {
-                mediaRecorder.start();
-                micBtn.classList.add('recording');
-                vStatus.innerText = ">> TRANSMITTING <<";
-                vStatus.style.color = "var(--accent-green)";
-            }
-        });
+T('/odom','nav_msgs/Odometry').subscribe(m => {
+  robot.x=m.pose.pose.position.x; robot.y=m.pose.pose.position.y;
+  robot.yaw=yawFromQuat(m.pose.pose.orientation);
+});
+T('/gego/trajectory','geometry_msgs/PoseArray').subscribe(m => {
+  waypoints = m.poses.map(p=>[p.position.x,p.position.y]);
+});
+T('/scan','sensor_msgs/LaserScan').subscribe(m => {
+  const pts=[]; for(let i=0;i<m.ranges.length;i+=3){ const r=m.ranges[i];
+    if(!isFinite(r)||r<m.range_min||r>m.range_max) continue;
+    const a=m.angle_min+i*m.angle_increment; pts.push([r*Math.cos(a), r*Math.sin(a)]); }
+  scanPts=pts;
+});
 
-        micBtn.addEventListener('mouseup', () => {
-            if (mediaRecorder && mediaRecorder.state === "recording") {
-                mediaRecorder.stop();
-                micBtn.classList.remove('recording');
-                vStatus.innerText = "PTT: HOLD TO TRANSMIT";
-                vStatus.style.color = "var(--text-muted)";
-            }
-        });
-    </script>
+function drawMap(){
+  mctx.clearRect(0,0,map.width,map.height);
+  // grid
+  mctx.strokeStyle='rgba(38,51,64,.6)'; mctx.lineWidth=1;
+  for(let gx=0;gx<map.width;gx+=SCALE){ mctx.beginPath();mctx.moveTo(gx,0);mctx.lineTo(gx,map.height);mctx.stroke(); }
+  for(let gy=0;gy<map.height;gy+=SCALE){ mctx.beginPath();mctx.moveTo(0,gy);mctx.lineTo(map.width,gy);mctx.stroke(); }
+  const c=toScreen(0,0);
+  // safety tube (approx)
+  mctx.strokeStyle='rgba(53,196,232,.5)'; mctx.setLineDash([4,4]);
+  mctx.beginPath(); mctx.arc(c.x,c.y,0.4*SCALE,0,7); mctx.stroke(); mctx.setLineDash([]);
+  // scan obstacles (robot frame: forward=+x, left=+y)
+  mctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--red');
+  scanPts.forEach(([fx,fy])=>{ const s=toScreen(fx,fy); mctx.beginPath();mctx.arc(s.x,s.y,2,0,7);mctx.fill(); });
+  // waypoints + trail
+  if(waypoints.length){
+    mctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--cyan'); mctx.lineWidth=2; mctx.beginPath();
+    let first=true;
+    waypoints.forEach(([wx,wy])=>{ const L=toLocal(wx,wy), s=toScreen(L.f,L.l);
+      if(first){mctx.moveTo(c.x,c.y);first=false;} mctx.lineTo(s.x,s.y); });
+    mctx.stroke();
+    waypoints.forEach(([wx,wy],i)=>{ const L=toLocal(wx,wy), s=toScreen(L.f,L.l);
+      const last=i===waypoints.length-1;
+      mctx.fillStyle=last?getComputedStyle(document.documentElement).getPropertyValue('--green'):getComputedStyle(document.documentElement).getPropertyValue('--cyan');
+      mctx.beginPath();mctx.arc(s.x,s.y,last?6:4,0,7);mctx.fill(); });
+  }
+  // robot (triangle pointing up = forward)
+  mctx.save(); mctx.translate(c.x,c.y);
+  mctx.fillStyle='#fff'; mctx.beginPath();
+  mctx.moveTo(0,-10); mctx.lineTo(7,8); mctx.lineTo(-7,8); mctx.closePath(); mctx.fill();
+  mctx.restore();
+  requestAnimationFrame(drawMap);
+}
+requestAnimationFrame(drawMap);
+
+// ---------- text command ----------
+const cmdIn=document.getElementById('cmd_in');
+document.getElementById('send').onclick=()=>{ sendCommand(cmdIn.value); cmdIn.value=''; };
+cmdIn.addEventListener('keydown',e=>{ if(e.key==='Enter'){ sendCommand(cmdIn.value); cmdIn.value=''; }});
+document.getElementById('halt_btn').onclick=halt;
+
+// ---------- voice: browser speech-to-text -> text ----------
+const micBtn=document.getElementById('mic');
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if(SR){
+  const rec=new SR(); rec.lang='en-US'; rec.interimResults=false; rec.maxAlternatives=1;
+  let listening=false;
+  micBtn.onclick=()=>{ if(listening){ rec.stop(); } else { try{ rec.start(); }catch(e){} } };
+  rec.onstart=()=>{ listening=true; micBtn.classList.add('rec'); cmdIn.placeholder='Listening…'; };
+  rec.onend  =()=>{ listening=false; micBtn.classList.remove('rec'); cmdIn.placeholder='Type a command…'; };
+  rec.onresult=e=>{ const txt=e.results[0][0].transcript; cmdIn.value=txt; sendCommand(txt); cmdIn.value=''; };
+  rec.onerror =e=>{ setFeedback('Voice error: '+e.error); };
+} else {
+  micBtn.onclick=()=>setFeedback('Speech recognition not supported in this browser.');
+  micBtn.style.opacity=.5;
+}
+
+// reflect chosen model in the chip (best-effort; static hint)
+document.getElementById('brain_chip').textContent = 'brain: gemma3:4b';
+</script>
 </body>
 </html>
