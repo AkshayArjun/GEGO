@@ -27,13 +27,16 @@ class Thinker:
             response = requests.post(self.url, json=payload)
             if response.status_code == 200:
                 raw_text = response.json()['response']
-                waypoints = json.loads(raw_text) 
-                return waypoints
+                parsed = json.loads(raw_text) 
+                # Handle case where LLM wraps the array in an object (e.g., {"waypoints": [...]})
+                if isinstance(parsed, dict):
+                    # Try to find the list values
+                    for val in parsed.values():
+                        if isinstance(val, list):
+                            return val
+                    return [] # Fallback if no list is found
+                return parsed
             else:
-                if response.status_code == 404:
-                    print(f"⚠️  Ollama model not yet downloaded (Error 404). Mocking LLM output for testing...")
-                    # Simulating a flawed plan that drives straight through the obstacle at [2.0, 0.0]
-                    return [[1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
                 print(f"Error from Ollama: {response.status_code}")
                 return []
         except Exception as e:
