@@ -2,6 +2,7 @@ import requests
 import json
 import logging
 import os
+import re
 from core import RobotProfile, State, MacroAction, Obstacle
 from typing import List, Optional
 
@@ -76,7 +77,7 @@ class CloudMultimodalPlanner:
         
         # Using Gemini 1.5 Flash as the underlying engine for Gemma 4 Multimodal capabilities
         self.model = genai.GenerativeModel(
-            "gemini-1.5-flash",
+            "gemma-4-26b-a4b-it",
             system_instruction=self._build_prompt()
         )
 
@@ -114,7 +115,14 @@ class CloudMultimodalPlanner:
                 contents,
                 generation_config={"response_mime_type": "application/json"}
             )
-            parsed = json.loads(response.text)
+            raw_text = response.text.strip()
+            
+            # Extract JSON array ignoring CoT text using regex (find the last 2D array)
+            matches = re.findall(r'\[\s*\[.*?\]\s*\]', raw_text, re.DOTALL)
+            if matches:
+                raw_text = matches[-1]
+            
+            parsed = json.loads(raw_text)
             if isinstance(parsed, dict):
                 for val in parsed.values():
                     if isinstance(val, list):
@@ -124,6 +132,6 @@ class CloudMultimodalPlanner:
                 if len(action) >= 3:
                     macro_actions.append(MacroAction(v=float(action[0]), omega=float(action[1]), duration=float(action[2])))
         except Exception as e:
-            logger.error(f"Cloud LLM Generation failed: {e}")
+            logger.error(f"Cloud LLM Generation failed: {e}. Raw Response: {getattr(response, 'text', 'No response text')}")
             
         return macro_actions
