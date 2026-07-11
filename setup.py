@@ -24,6 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'orchestrator = gego.orchestrator_node_ros2:main',
+            'gego_gui = gego.gego_gui:main'
         ],
     },
 )

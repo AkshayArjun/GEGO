@@ -132,6 +132,6 @@ class CloudMultimodalPlanner:
                 if len(action) >= 3:
                     macro_actions.append(MacroAction(v=float(action[0]), omega=float(action[1]), duration=float(action[2])))
         except Exception as e:
-            logger.error(f"Cloud LLM Generation failed: {e}. Raw Response: {getattr(response, 'text', 'No response text')}")
+            logger.error(f"Cloud LLM Generation failed: {e}.")
             
         return macro_actions
