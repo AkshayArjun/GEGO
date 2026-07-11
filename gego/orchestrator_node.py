@@ -1,30 +1,38 @@
 import requests
 import json
 import logging
+import os
 from core import RobotProfile, State, MacroAction, Obstacle
-from typing import List
+from typing import List, Optional
+
+try:
+    import google.generativeai as genai
+except ImportError:
+    genai = None
 
 logger = logging.getLogger(__name__)
 
-class LLMPlanner:
+class LocalPlanner:
     def __init__(self, profile: RobotProfile):
         self.url = "http://localhost:11434/api/generate"
         self.model = "gemma2:2b"
         self.profile = profile
-        
-        self.system_prompt = f"""
-        You are a precise robotic controller for a {profile.name} ({profile.robot_type}).
-        Control Rate: {profile.control_rate_hz} Hz.
-        Action Space: {profile.action_space} + [duration_in_seconds]. {profile.description}
+        self.system_prompt = self._build_prompt()
+
+    def _build_prompt(self):
+        return f"""
+        You are a precise robotic controller for a {self.profile.name} ({self.profile.robot_type}).
+        Control Rate: {self.profile.control_rate_hz} Hz.
+        Action Space: {self.profile.action_space} + [duration_in_seconds]. {self.profile.description}
         
         You MUST output ONLY a valid JSON array of MACRO ACTIONS. 
         Each macro action is an array: [v, omega, duration].
-        Example: [[0.2, 0.0, 5.0], [0.0, 0.5, 2.0]] (Drive forward 0.2m/s for 5s, then turn at 0.5rad/s for 2s).
-        Plan at least 10 seconds into the future.
-        Do not output markdown or text.
+        Example: [[0.2, 0.0, 5.0], [0.0, 0.5, 2.0]]
+        Plan at least 10 seconds into the future. Do not output markdown or text.
         """
 
-    def generate_plan(self, user_command: str, current_state: State, obstacles: List[Obstacle]) -> List[MacroAction]:
+    def generate_plan(self, user_command: str, current_state: State, obstacles: List[Obstacle], audio_path: Optional[str] = None) -> List[MacroAction]:
+        # The offline local model doesn't process audio natively.
         obs_str = [{"x": o.x, "y": o.y, "r": o.radius} for o in obstacles]
         prompt = f"Command: {user_command}\nState [x, y, theta]: [{current_state.x}, {current_state.y}, {current_state.theta}]\nObstacles: {obs_str}"
         
@@ -41,18 +49,81 @@ class LLMPlanner:
             response = requests.post(self.url, json=payload)
             if response.status_code == 200:
                 parsed = json.loads(response.json()['response'])
-                
-                # Unpack LLM dictionary wrapping if it exists
                 if isinstance(parsed, dict):
                     for val in parsed.values():
                         if isinstance(val, list):
                             parsed = val
                             break
-                            
                 for action in parsed:
                     if len(action) >= 3:
                         macro_actions.append(MacroAction(v=float(action[0]), omega=float(action[1]), duration=float(action[2])))
         except Exception as e:
-            logger.error(f"LLM Generation failed: {e}")
+            logger.error(f"Local LLM Generation failed: {e}")
+            
+        return macro_actions
+
+
+class CloudMultimodalPlanner:
+    def __init__(self, profile: RobotProfile, api_key: str = None):
+        self.profile = profile
+        
+        if api_key:
+            genai.configure(api_key=api_key)
+        elif "GEMINI_API_KEY" in os.environ:
+            genai.configure(api_key=os.environ["GEMINI_API_KEY"])
+        else:
+            logger.warning("No GEMINI_API_KEY provided. Cloud planner will fail without authentication.")
+        
+        # Using Gemini 1.5 Flash as the underlying engine for Gemma 4 Multimodal capabilities
+        self.model = genai.GenerativeModel(
+            "gemini-1.5-flash",
+            system_instruction=self._build_prompt()
+        )
+
+    def _build_prompt(self):
+        return f"""
+        You are a precise robotic controller for a {self.profile.name} ({self.profile.robot_type}).
+        Control Rate: {self.profile.control_rate_hz} Hz.
+        Action Space: {self.profile.action_space} + [duration_in_seconds]. {self.profile.description}
+        
+        You MUST output ONLY a valid JSON array of MACRO ACTIONS. 
+        Each macro action is an array: [v, omega, duration].
+        Example: [[0.2, 0.0, 5.0], [0.0, 0.5, 2.0]]
+        Plan at least 10 seconds into the future. Do not output markdown or text.
+        """
+
+    def generate_plan(self, user_command: str, current_state: State, obstacles: List[Obstacle], audio_path: Optional[str] = None) -> List[MacroAction]:
+        obs_str = [{"x": o.x, "y": o.y, "r": o.radius} for o in obstacles]
+        prompt = f"Command: {user_command}\nState [x, y, theta]: [{current_state.x}, {current_state.y}, {current_state.theta}]\nObstacles: {obs_str}"
+        
+        contents = [prompt]
+        
+        # Multimodal Integration: Attach audio directly to the prompt!
+        if audio_path and genai:
+            try:
+                logger.info(f"🎤 Uploading audio file: {audio_path}")
+                audio_file = genai.upload_file(path=audio_path)
+                contents.append(audio_file)
+            except Exception as e:
+                logger.error(f"Failed to upload audio: {e}")
+
+        macro_actions = []
+        try:
+            # Force JSON structured output for safety
+            response = self.model.generate_content(
+                contents,
+                generation_config={"response_mime_type": "application/json"}
+            )
+            parsed = json.loads(response.text)
+            if isinstance(parsed, dict):
+                for val in parsed.values():
+                    if isinstance(val, list):
+                        parsed = val
+                        break
+            for action in parsed:
+                if len(action) >= 3:
+                    macro_actions.append(MacroAction(v=float(action[0]), omega=float(action[1]), duration=float(action[2])))
+        except Exception as e:
+            logger.error(f"Cloud LLM Generation failed: {e}")
             
         return macro_actions
