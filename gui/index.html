@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GEGO Operator Dashboard</title>
+    <!-- ROS Web Tools -->
+    <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/eventemitter2@6.4.9/lib/eventemitter2.min.js"></script>
+    <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #121212; color: white; text-align: center; margin: 0; padding: 20px; }
+        .container { display: flex; flex-direction: column; align-items: center; gap: 20px; }
+        .video-container { position: relative; width: 640px; height: 480px; background: #222; border-radius: 8px; border: 2px solid #444; overflow: hidden; }
+        #camera_feed { width: 100%; height: 100%; object-fit: cover; }
+        #bbox_canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .controls { display: flex; gap: 15px; }
+        .mic-btn { padding: 15px 30px; font-size: 18px; border-radius: 50px; border: none; background: #e74c3c; color: white; cursor: pointer; transition: 0.3s; font-weight: bold; }
+        .mic-btn:active { background: #c0392b; transform: scale(0.95); }
+        .mic-btn.recording { background: #2ecc71; animation: pulse 1.5s infinite; }
+        #status { font-size: 14px; color: #aaa; }
+        
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(46, 204, 113, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(46, 204, 113, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(46, 204, 113, 0); }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h2>🤖 GEGO Operator Dashboard</h2>
+        
+        <!-- Video & Bounding Box Overlay -->
+        <div class="video-container">
+            <!-- This assumes web_video_server is running on port 8080 -->
+            <img id="camera_feed" src="http://localhost:8080/stream?topic=/camera/image_raw&type=mjpeg" alt="Waiting for camera feed..." onerror="this.alt='Camera feed offline'">
+            <canvas id="bbox_canvas" width="640" height="480"></canvas>
+        </div>
+
+        <!-- Controls -->
+        <div class="controls">
+            <button id="mic_btn" class="mic-btn">🎤 Hold to Speak</button>
+        </div>
+        
+        <p id="status">Status: Disconnected from ROS</p>
+    </div>
+
+    <script>
+        // --- 1. ROSBridge Connection ---
+        const ros = new ROSLIB.Ros({
+            url : 'ws://localhost:9090' // Default rosbridge websocket port
+        });
+
+        ros.on('connection', () => {
+            document.getElementById('status').innerText = 'Status: Connected to ROSBridge ✅';
+            document.getElementById('status').style.color = '#2ecc71';
+        });
+
+        ros.on('error', (error) => {
+            document.getElementById('status').innerText = 'Status: Error connecting to ROSBridge ❌';
+            document.getElementById('status').style.color = '#e74c3c';
+        });
+
+        ros.on('close', () => {
+            document.getElementById('status').innerText = 'Status: Disconnected ❌';
+            document.getElementById('status').style.color = '#e74c3c';
+        });
+
+        // --- 2. Bounding Box Rendering (Subscribing to a topic) ---
+        // Assuming your backend publishes bounding boxes as a JSON string to /gego/bboxes
+        const bboxTopic = new ROSLIB.Topic({
+            ros : ros,
+            name : '/gego/bboxes',
+            messageType : 'std_msgs/String'
+        });
+
+        const canvas = document.getElementById('bbox_canvas');
+        const ctx = canvas.getContext('2d');
+
+        bboxTopic.subscribe(function(message) {
+            // Expecting message.data = '[{"label": "obstacle", "x": 100, "y": 100, "w": 50, "h": 50}]'
+            ctx.clearRect(0, 0, canvas.width, canvas.height); // Clear previous boxes
+            
+            try {
+                const boxes = JSON.parse(message.data);
+                boxes.forEach(box => {
+                    ctx.strokeStyle = '#00ff00';
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(box.x, box.y, box.w, box.h);
+                    
+                    ctx.fillStyle = '#00ff00';
+                    ctx.font = '16px Arial';
+                    ctx.fillText(box.label, box.x, box.y - 5);
+                });
+            } catch (e) {
+                console.error("Failed to parse bbox data", e);
+            }
+        });
+
+        // --- 3. Audio Recording (Publishing to ROS) ---
+        // Note: For a hackathon, an easier path might be saving locally or sending via HTTP.
+        // But here is a stub for ROS publishing if you encode the wav to base64.
+        const audioCommandTopic = new ROSLIB.Topic({
+            ros : ros,
+            name : '/gego/voice_command',
+            messageType : 'std_msgs/String' // In production, use audio_common_msgs
+        });
+
+        const micBtn = document.getElementById('mic_btn');
+        let mediaRecorder;
+        let audioChunks = [];
+
+        navigator.mediaDevices.getUserMedia({ audio: true })
+            .then(stream => {
+                mediaRecorder = new MediaRecorder(stream);
+                
+                mediaRecorder.ondataavailable = e => {
+                    audioChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = () => {
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                    audioChunks = []; // reset
+                    
+                    // Convert blob to base64 to send over ROS string (hackathon shortcut)
+                    const reader = new FileReader();
+                    reader.readAsDataURL(audioBlob);
+                    reader.onloadend = () => {
+                        const base64Audio = reader.result;
+                        const msg = new ROSLIB.Message({ data: base64Audio });
+                        audioCommandTopic.publish(msg);
+                        console.log("Published voice command to ROS!");
+                    };
+                };
+            })
+            .catch(err => console.error("Microphone access denied", err));
+
+        micBtn.addEventListener('mousedown', () => {
+            if (mediaRecorder && mediaRecorder.state === "inactive") {
+                mediaRecorder.start();
+                micBtn.classList.add('recording');
+                micBtn.innerText = "Listening...";
+            }
+        });
+
+        micBtn.addEventListener('mouseup', () => {
+            if (mediaRecorder && mediaRecorder.state === "recording") {
+                mediaRecorder.stop();
+                micBtn.classList.remove('recording');
+                micBtn.innerText = "🎤 Hold to Speak";
+            }
+        });
+    </script>
+</body>
+</html>
