@@ -77,6 +77,14 @@ class STTControllerNode(Node):
         self.wp_index = 0
         self.active = False
         self.halted = False
+        # look-around scan state
+        self.scanning = False
+        self.scan_acc = 0.0             # radians rotated this step
+        self.scan_prev_yaw = 0.0
+        self.declare_parameter('scan_step_deg', 60.0)   # degrees per scan step
+        self.declare_parameter('scan_omega', 0.5)       # rad/s rotate speed while scanning
+        self.scan_step_deg = self.get_parameter('scan_step_deg').value
+        self.scan_omega = self.get_parameter('scan_omega').value
 
         # --- interfaces ---
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
@@ -119,10 +127,22 @@ class STTControllerNode(Node):
         if cmd == 'HALT':
             self.halted = True
             self.active = False
+            self.scanning = False
             self.stop_robot()
             self.get_logger().warn('🛑 HALT received.')
         elif cmd in ('PLAN', 'REPLAN'):
-            self.halted = False  # a fresh trajectory will re-arm us
+            self.halted = False       # a fresh trajectory will re-arm us
+            self.scanning = False     # cancel any look-around
+        elif cmd == 'SCAN':
+            # look-around primitive: rotate in place by one step, then report SCAN_STEP
+            if self.pose is None:
+                return
+            self.active = False
+            self.halted = False
+            self.scanning = True
+            self.scan_acc = 0.0
+            self.scan_prev_yaw = self.pose[2]
+            self.get_logger().info('🔄 Scan step: rotating to look around.')
 
     def on_target(self, msg: Float32MultiArray):
         d = list(msg.data)
@@ -145,6 +165,7 @@ class STTControllerNode(Node):
         self.waypoints = wps
         self.wp_index = 0
         self.halted = False
+        self.scanning = False
         self.active = True
         start = [self.pose[0], self.pose[1]]
         self.ctrl.reset(start, wps[0], self.leg_time(start, wps[0]))
@@ -187,6 +208,21 @@ class STTControllerNode(Node):
             keep.append(o)
         return keep
 
+    def _scan_tick(self):
+        """Rotate in place by one scan step, then stop and report SCAN_STEP."""
+        yaw = self.pose[2]
+        self.scan_acc += abs(math.atan2(math.sin(yaw - self.scan_prev_yaw),
+                                        math.cos(yaw - self.scan_prev_yaw)))
+        self.scan_prev_yaw = yaw
+        if self.scan_acc >= math.radians(self.scan_step_deg):
+            self.scanning = False
+            self.stop_robot()
+            self.publish_feedback('SCAN_STEP', step_deg=int(self.scan_step_deg))
+            return
+        tw = Twist()
+        tw.angular.z = float(self.scan_omega)
+        self.cmd_pub.publish(tw)
+
     def stop_robot(self):
         self.cmd_pub.publish(Twist())
 
@@ -198,6 +234,9 @@ class STTControllerNode(Node):
 
     # ------------------------------------------------------------ control loop
     def control_tick(self):
+        if self.scanning and self.pose is not None:
+            self._scan_tick()
+            return
         if not self.active or self.halted or self.pose is None or not self.waypoints:
             return
 

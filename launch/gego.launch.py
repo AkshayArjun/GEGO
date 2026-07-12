@@ -25,6 +25,9 @@ def generate_launch_description():
         DeclareLaunchArgument('planner', default_value='auto',
                               description="Planner backend: auto | gemma | mock "
                                           "(mock runs with no LLM at all)."),
+        DeclareLaunchArgument('model_has_system', default_value='false',
+                              description="True if `model` is the gego-brain Modelfile build "
+                                          "(system prompt baked in; don't resend it)."),
         DeclareLaunchArgument('rosbridge', default_value='false',
                               description='Also start rosbridge_server for the GUI.'),
 
@@ -33,7 +36,8 @@ def generate_launch_description():
 
         Node(package='gego', executable='gemma_orchestrator', name='gego_gemma_orchestrator',
              output='screen',
-             parameters=[{'use_vision': use_vision, 'model': model, 'planner': planner}]),
+             parameters=[{'use_vision': use_vision, 'model': model, 'planner': planner,
+                          'model_has_system': LaunchConfiguration('model_has_system')}]),
 
         Node(package='rosbridge_server', executable='rosbridge_websocket',
              name='rosbridge_websocket', output='screen',
