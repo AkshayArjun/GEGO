@@ -28,6 +28,19 @@ language and lousy at metric math — so everything metric (obstacle distances, 
 motion itself) is computed by deterministic code, and Gemma only does what it's good at: understand,
 talk, and choose.
 
+<p align="center">
+  <img src="media/gego_run.png" alt="GEGO driving TurtleBot3 toward a cone, tracked by the Spatiotemporal Tube controller" width="90%">
+</p>
+
+<p align="center">
+  <video src="media/gego_cone_final.mp4" controls width="90%">
+    Your viewer doesn't render inline video — watch it directly:
+    <a href="media/gego_cone_final.mp4">media/gego_cone_final.mp4</a>
+  </video>
+</p>
+<p align="center"><i>🎥 GEGO finds and drives to the cone on a typed command, live in Gazebo — <a href="media/gego_cone_final.mp4">watch the clip</a>.
+(this demo is text-mode by choice; voice in/out works the same way — see 🔊 <a href="#features">Features</a>.)</i></p>
+
 ---
 
 ## How it works (the big picture)
