@@ -44,9 +44,19 @@ class STTControllerNode(Node):
         # --- tunables (declare as ROS params so they can be set from launch) ---
         self.declare_parameter('control_hz', 20.0)
         self.declare_parameter('reach_tol', 0.15)      # m to consider a waypoint reached
+        # The FINAL goal gets a looser tolerance: the brain places goals stop_margin
+        # (0.35 m) short of whatever lies in that direction, and residual obstacle
+        # repulsion parks the robot ~0.2-0.4 m out. Demanding reach_tol there means the
+        # robot arrives but never registers REACHED -> false STUCK -> replan loop.
+        self.declare_parameter('goal_tol', 0.35)
+        # If STUCK fires while the final goal is within this distance, that IS arrival
+        # (we're pinned by repulsion from whatever the goal sits near) -> report REACHED.
+        self.declare_parameter('stuck_near_goal', 0.6)
         self.declare_parameter('nominal_speed', 0.15)  # m/s used to budget t_c per leg
         self.control_hz = self.get_parameter('control_hz').value
         self.reach_tol = self.get_parameter('reach_tol').value
+        self.goal_tol = self.get_parameter('goal_tol').value
+        self.stuck_near_goal = self.get_parameter('stuck_near_goal').value
         self.nominal_speed = self.get_parameter('nominal_speed').value
 
         # Tunable STT gains, exposed as ROS params so they can be set at launch
@@ -82,7 +92,9 @@ class STTControllerNode(Node):
         self.scanning = False
         self.scan_acc = 0.0             # radians rotated this step
         self.scan_prev_yaw = 0.0
-        self.declare_parameter('scan_step_deg', 60.0)   # degrees per scan step
+        # 45 deg (not 60): camera FOV is ~60 deg, so steps must overlap or objects on
+        # the seam are half-visible in both frames and the VLM misses them
+        self.declare_parameter('scan_step_deg', 45.0)   # degrees per scan step
         self.declare_parameter('scan_omega', 0.5)       # rad/s rotate speed while scanning
         self.scan_step_deg = self.get_parameter('scan_step_deg').value
         self.scan_omega = self.get_parameter('scan_omega').value
@@ -129,6 +141,7 @@ class STTControllerNode(Node):
             self.halted = True
             self.active = False
             self.scanning = False
+            self.target_region = None   # stale exclusion zone must not outlive the task
             self.stop_robot()
             self.get_logger().warn('🛑 HALT received.')
         elif cmd in ('PLAN', 'REPLAN'):
@@ -248,10 +261,12 @@ class STTControllerNode(Node):
 
         x, y, th = self.pose
         target = self.waypoints[self.wp_index]
+        is_final = self.wp_index + 1 >= len(self.waypoints)
 
-        # reached the current waypoint?
-        if math.hypot(target[0] - x, target[1] - y) < self.reach_tol:
-            if self.wp_index + 1 < len(self.waypoints):
+        # reached the current waypoint? (final goal gets the looser tolerance)
+        tol = self.goal_tol if is_final else self.reach_tol
+        if math.hypot(target[0] - x, target[1] - y) < tol:
+            if not is_final:
                 self.wp_index += 1
                 nxt = self.waypoints[self.wp_index]
                 self.ctrl.set_target(nxt, self.leg_time([x, y], nxt))
@@ -260,6 +275,7 @@ class STTControllerNode(Node):
             else:
                 self.active = False
                 self.stop_robot()
+                self.target_region = None   # goal consumed; don't leak the exclusion zone
                 self.publish_feedback('REACHED')
                 self.get_logger().info('✅ Trajectory complete.')
             return
@@ -274,9 +290,17 @@ class STTControllerNode(Node):
         if self.stuck.update([x, y], self.dt):
             self.active = False
             self.stop_robot()
-            self.publish_feedback('STUCK', dist_to_target=round(dbg.dist_to_target, 3),
-                                  active_obstacles=dbg.active_obstacles)
-            self.get_logger().warn('⚠️ STUCK -- requesting replan from brain.')
+            gx, gy = self.waypoints[-1]
+            if math.hypot(gx - x, gy - y) < self.stuck_near_goal:
+                # pinned by repulsion from whatever the goal sits near, but effectively
+                # there -- that is arrival, not a replan case
+                self.target_region = None
+                self.publish_feedback('REACHED', note='close_enough')
+                self.get_logger().info('✅ Stopped just short of the goal -- close enough.')
+            else:
+                self.publish_feedback('STUCK', dist_to_target=round(dbg.dist_to_target, 3),
+                                      active_obstacles=dbg.active_obstacles)
+                self.get_logger().warn('⚠️ STUCK -- requesting replan from brain.')
 
 
 def main(args=None):

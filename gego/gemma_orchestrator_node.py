@@ -21,6 +21,7 @@ import base64
 import json
 import math
 import threading
+import time
 
 import requests
 
@@ -83,14 +84,13 @@ SYSTEM_PROMPT = (
     "You have a KNOWLEDGE BASE (above) and MEMORY of the recent conversation -- use them. If the "
     "operator refers to something discussed earlier ('the other one', 'go back there'), resolve it "
     "from the conversation.\n\n"
-    "FRAME: odom, metres. Robot pose is [x, y, theta(radians)]. Heading theta=0 faces +x. "
-    "A point 1 m ahead of pose [2,0,0] is [3,0]; 1 m to its left is [2,1]. "
-    "Lidar 'sector depth' is the nearest obstacle distance (m) per heading (0deg=front, +left). "
-    "NEVER place a waypoint farther than the sector depth in that direction -- that is a wall. "
-    "The target object is the GOAL, not an obstacle; everything else is an obstacle. "
-    "Keep waypoints sparse (3-4). trajectory_waypoints MUST be REAL numbers you compute from the "
-    "pose, the object's bearing, and depth -- NEVER null, empty, or placeholders. If you truly "
-    "cannot compute a route, use intent ASK instead of a null plan.\n\n"
+    "FRAME: odom, metres. Robot pose is [x, y, theta(radians)]; theta=0 faces +x. "
+    "The camera faces FRONT and sees only about 60 degrees: anything visible in the image is "
+    "between front-left and front-right of you. Object in the LEFT half of the image -> "
+    "goal_direction front-left; centred -> front; RIGHT half -> front-right. Never answer "
+    "left/right/back for something you can currently see in the camera. "
+    "The SCENE block's lidar distances are the truth for what is open or blocked. "
+    "The target object is the GOAL, not an obstacle; everything else is an obstacle.\n\n"
     "Respond with ONLY one JSON object, no markdown. Include 'intent' and 'speech' always, plus "
     "only the fields relevant to the intent:\n"
     '{"reasoning":"brief thoughts","intent":"CHAT|PLAN|SEARCH|ASK|REMEMBER|HALT","speech":"reply",'
@@ -210,10 +210,17 @@ class GemmaOrchestrator(Node):
         self.get_logger().info(
             f'📖 Knowledge base loaded ({len(self.kb.system_text())} chars) from {kdir}')
 
+        # STUCK -> replan is capped: same command + same world = same plan, so endless
+        # replanning just loops. After max_replans we ask the operator instead.
+        self.declare_parameter('max_replans', 2)
+        self.max_replans = int(self.get_parameter('max_replans').value)
+
         self.pose = None
         self.scan_msg = None
         self.last_image_b64 = None
+        self.last_image_time = 0.0     # wall time of the newest camera frame
         self.last_command = None
+        self.replans = 0               # STUCK-replans used on the current command
         self.planning = False
         self.awaiting_answer = False   # True while a clarifying question is pending
         self.searching = False         # True during an active look-around scan
@@ -262,11 +269,13 @@ class GemmaOrchestrator(Node):
             ok, buf = cv2.imencode('.jpg', cv)
             if ok:
                 self.last_image_b64 = base64.b64encode(buf.tobytes()).decode('utf-8')
+                self.last_image_time = time.time()
         except Exception as e:  # pragma: no cover
             self.get_logger().warn(f'image encode failed: {e}')
 
     def on_user_command(self, msg):
         self.cancel_search()  # a new instruction overrides any look-around in progress
+        self.replans = 0      # fresh command -> fresh replan budget
         if self.awaiting_answer and self.last_command:
             # operator is answering a pending clarification question
             self.awaiting_answer = False
@@ -292,11 +301,26 @@ class GemmaOrchestrator(Node):
                 self.planning = True
                 threading.Thread(target=self._search_step_worker, daemon=True).start()
         elif status == 'STUCK' and self.last_command:
+            self.replans += 1
+            if self.replans > self.max_replans:
+                # replanning the same command from the same spot keeps producing the
+                # same plan -- escalate to the operator instead of looping forever
+                self.memory.add('assistant',
+                                '[event] stuck repeatedly, asked operator for guidance')
+                self.awaiting_answer = True
+                self.speak(f'❓ I keep getting blocked trying to "{self.last_command}". '
+                           f'Which way should I go instead, or should I stop?')
+                return
             self.speak('Robot is stuck; replanning around the blockage.')
+            self.memory.add('assistant', '[event] got stuck, replanning')
             ctx = (f'The STT controller reports STUCK (blocked, {data.get("active_obstacles",0)} '
                    f'obstacles nearby). Re-plan a new route for the original command.')
             self.trigger_plan(f'{self.last_command}\n[REPLAN] {ctx}', replan=True)
         elif status == 'REACHED':
+            self.replans = 0
+            # close the loop in the model's memory too -- otherwise Gemma never learns
+            # the task ended and later turns act as if it is still mid-task
+            self.memory.add('assistant', '[event] goal reached, task complete')
             self.speak('Target reached.')
 
     # --------------------------------------------------------------- planning
@@ -435,7 +459,7 @@ class GemmaOrchestrator(Node):
         """Turn Gemma's semantic goal (a named direction, or a known object label) into
         a lidar-grounded goal POINT. The LLM never emits coordinates; the world model
         computes them. STT + the spline handle the actual obstacle-avoiding path."""
-        goal, label = None, None
+        goal, label, is_object = None, None, False
         d = parsed.get('goal_direction')
         if d:
             goal = self.world.goal_from_direction(d, parsed.get('goal_distance'))
@@ -444,6 +468,7 @@ class GemmaOrchestrator(Node):
                 parsed.get('target', {}).get('label') if isinstance(parsed.get('target'), dict) else None)
             if label:
                 goal = self.world.object_position(label)
+                is_object = goal is not None
         if goal is None:                    # legacy: cleaned explicit waypoints, if any
             wps = self._clean_waypoints(parsed.get('trajectory_waypoints', []))
             if wps:
@@ -463,8 +488,14 @@ class GemmaOrchestrator(Node):
             self.speak("Which direction should I head -- front, left, right?")
             self.awaiting_answer = True
             return
-        # publish the goal as a single waypoint + a goal region (excluded from obstacles)
-        self.target_pub.publish(Float32MultiArray(data=[goal[0], goal[1], 0.3]))
+        # Only a KNOWN-OBJECT goal gets a target region (obstacle balls near it are
+        # excluded from the unsafe set so the robot can approach the object). A
+        # direction goal is just open space: excluding obstacles around it would let
+        # the robot drive into whatever the goal happens to sit near (e.g. a wall).
+        if is_object:
+            self.target_pub.publish(Float32MultiArray(data=[goal[0], goal[1], 0.3]))
+        else:
+            self.target_pub.publish(Float32MultiArray(data=[]))
         self.cmd_pub.publish(String(data='REPLAN' if replan else 'PLAN'))
         self.publish_trajectory([goal])
         self.get_logger().info(
@@ -485,15 +516,33 @@ class GemmaOrchestrator(Node):
             self.cmd_pub.publish(String(data='HALT'))
 
     def _search_step_worker(self):
-        """After each scan step, re-query the model with the fresh view."""
+        """After each scan step, wait for a fresh settled frame, then re-look."""
         try:
+            # SCAN_STEP arrives the instant rotation stops; the newest stored image was
+            # captured mid-rotation. Settle, then require a frame newer than the stop.
+            stopped = time.time()
+            time.sleep(0.4)
+            while self.last_image_time <= stopped and time.time() - stopped < 2.0:
+                time.sleep(0.1)
             parsed = self._gemma_plan(
-                f"You are scanning for: {self.search_for}. If you can SEE it now, PLAN a route "
-                f"to it with a target. If not, reply intent SEARCH.", remember=False)
+                f"SEARCH CHECK. You are scanning for: {self.search_for}. Look at the camera "
+                f"image. If you CAN see it, reply intent PLAN with 'target_label' and "
+                f"'goal_direction' (front-left if it is in the left half of the image, front "
+                f"if centred, front-right if in the right half). If you can NOT see it, "
+                f"reply intent SEARCH.", remember=False)
             intent = (parsed.get('intent') or 'SEARCH').upper()
-            if intent == 'PLAN' and (parsed.get('goal_direction')
-                                     or parsed.get('trajectory_waypoints')):
+            # Found = the model committed to PLAN at all, or produced any goal field.
+            # (The old gate demanded PLAN *and* a goal_direction -- gemma3:4b often says
+            # CHAT "yes I see it!" or PLAN without a direction, and the robot kept
+            # rotating past an object that was dead ahead in the frame.)
+            found = intent == 'PLAN' or bool(parsed.get('goal_direction')) \
+                or bool(parsed.get('trajectory_waypoints'))
+            if found:
                 self.searching = False
+                if not (parsed.get('goal_direction') or parsed.get('trajectory_waypoints')):
+                    # it can see the object NOW, so it is inside the camera's front cone
+                    parsed['goal_direction'] = _dir_from_text(
+                        f"{parsed.get('speech', '')} {parsed.get('reasoning', '')}") or 'front'
                 self.speak(parsed.get('speech') or f'Found the {self.search_for}!')
                 self._plan_to_goal(parsed, False)
             elif self.search_deg >= 360:
