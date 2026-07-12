@@ -245,7 +245,7 @@ This split is what lets a small local model drive a real robot reliably.
 - **Spatiotemporal Tubes** — R. Das, S. Upadhyay, P. Jagtap, *"Real-Time Spatiotemporal Tubes for
   Dynamic Unsafe Sets"*, arXiv:2512.06151 (2025). The safety-controller framework.
 - **`geom_dstt` / STT-for-diff-drive** — the real-time STT control pipeline our controller is ported
-  from (teammate's work; repo to be made public — the reference will be linked here once it is).
+  from (current research work; repo to be made public — the reference will be linked here once it is).
 - **Gemma** — Google DeepMind's open multimodal model, run locally via **[Ollama](https://ollama.com)**.
 - **Whisper** ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)) and
   **[Piper](https://github.com/rhasspy/piper)** — offline speech in / out.
