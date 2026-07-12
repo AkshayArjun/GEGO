@@ -21,6 +21,7 @@ paper's mobile-robot case) without ROS.
 from __future__ import annotations
 
 import math
+from collections import deque
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -54,6 +55,8 @@ class STTController:
         self.t_c = 1.0                # prescribed time for the current leg
         self.t = 0.0                  # elapsed time on the current leg
         self.rho = self.p.rho_max
+        self.v_prev = 0.0             # last (v, omega) for the slew-rate limiter
+        self.w_prev = 0.0
 
     # ------------------------------------------------------------------ setup
     def reset(self, start_xy, target_xy, t_c: float):
@@ -63,6 +66,8 @@ class STTController:
         self.t_c = max(float(t_c), 1e-3)
         self.t = 0.0
         self.rho = self.p.rho_max
+        self.v_prev = 0.0
+        self.w_prev = 0.0
 
     def set_target(self, target_xy, t_c: float):
         """Advance to a new target while keeping sigma (tube center) continuous."""
@@ -70,75 +75,57 @@ class STTController:
         self.t_c = max(float(t_c), 1e-3)
         self.t = 0.0
 
-    # --------------------------------------------------------------- dynamics
-    def _obstacle_terms(self, sigma: np.ndarray, obstacles: List[ObstacleBall]):
-        """Return (sum of avoidance vectors for sigma_dot, list of d_hat_j, n_active).
-
-        d_hat_j = ||sigma - o_j|| - rho_o_j is the (signed) distance from the tube
-        center to the surface of obstacle j.  theta_j (eq. 7) switches avoidance on
-        when the center comes within the sensing radius rho_max.
-        """
-        avoid = np.zeros(2)
-        d_hats: List[float] = []
-        n_active = 0
-        rho_max = self.p.rho_max
-        for obs in obstacles:
-            o = np.array([obs.x, obs.y])
-            diff = sigma - o
-            dist = float(np.linalg.norm(diff))
-            d_hat = dist - obs.radius
-            d_hats.append(d_hat)
-            # theta_j: engaged only inside the sensing band, guard against contact
-            if d_hat <= rho_max and dist > 1e-6:
-                d_hat_safe = max(d_hat, 1e-3)
-                theta = (1.0 / d_hat_safe) - (1.0 / rho_max)
-                if theta <= 0.0:
-                    continue
-                n_active += 1
-                # normal vector m_j (points away from obstacle center)
-                denom = (dist - (obs.radius + self.p.rho_pad)) ** 3
-                denom = math.copysign(max(abs(denom), 1e-6), denom if denom != 0 else 1.0)
-                m_j = diff / denom
-                # tangential vector v_j: orthogonal to m_j, oriented toward target
-                perp = np.array([-diff[1], diff[0]])
-                nperp = np.linalg.norm(perp)
-                if nperp > 1e-9:
-                    perp = perp / nperp
-                    if np.dot(perp, self.eta - sigma) < 0.0:
-                        perp = -perp
-                v_j = perp
-                avoid += (self.p.k2 * m_j + self.p.k3 * v_j) * theta
-        return avoid, d_hats, n_active
-
-    def _radius(self, d_hats: List[float]) -> float:
-        """Closed-form tube radius, eq. (15) = solution of the radius ODE eq. (8)."""
-        nu, rho_max, rho_min = self.p.nu, self.p.rho_max, self.p.rho_min
-        if d_hats:
-            # smooth-min distance to obstacles, eq. (9)
-            d = -(1.0 / nu) * math.log(sum(math.exp(-nu * dh) for dh in d_hats))
+    # --------------------------- Stage 0: center dynamics (eq. 6, ported from C++)
+    def _center_dynamics(self, sigma: np.ndarray, obstacles: List[ObstacleBall]):
+        """sigma_dot = prescribed-time attraction + obstacle repulsion. Returns
+        (sigma_dot, n_active). Mirrors CartesianSTTController::centerDynamics_."""
+        p = self.p
+        # attraction; graceful past t_c (bounded proportional instead of blow-up)
+        if self.t >= self.t_c:
+            attraction = p.k1 * (self.eta - sigma)
         else:
-            d = rho_max  # no obstacles -> tube grows to its max
-        rho = -(1.0 / nu) * math.log(math.exp(-nu * rho_max) + math.exp(-nu * d))
-        return float(min(max(rho, rho_min), rho_max))
+            denom = max(self.t_c - self.t, 1e-3)
+            attraction = p.k1 * (self.t_c / denom) * (self.eta - sigma)
 
-    def _sigma_dot(self, sigma: np.ndarray, avoid: np.ndarray) -> np.ndarray:
-        """Tube-center dynamics, eq. (6).
+        repulsion = np.zeros(2)
+        n_active = 0
+        for obs in obstacles:
+            diff = sigma - np.array([obs.x, obs.y])
+            dist = float(np.linalg.norm(diff))
+            dts = dist - obs.radius                       # distance to obstacle surface
+            if dts <= p.rho_max and dist > 1e-6:
+                theta = 1.0 / max(dts, 1e-6) - 1.0 / p.rho_max
+                if theta > 0.0:
+                    n_active += 1
+                    clearance = max(dist - (obs.radius + p.rho_min), 1e-6)
+                    m = diff / (clearance ** 3)           # normal, points away from obstacle
+                    tang = np.array([m[1], -m[0]])        # m x zhat (consistent handedness)
+                    nt = float(np.linalg.norm(tang))
+                    if nt > 1e-6:
+                        tang = tang / nt
+                    repulsion += theta * (p.k2 * m + p.k3 * tang)
+        return attraction + repulsion, n_active
 
-        The prescribed-time factor t_c/(t_c - t) grows without bound as t -> t_c,
-        which would yank sigma straight to the target and overpower the obstacle
-        term.  We cap it at `temporal_cap` so avoidance stays effective near t_c
-        (we trade a strict prescribed-time guarantee for reliable safety).
-        """
-        tau = max(self.t_c - self.t, 1e-3)
-        temporal = min(self.t_c / tau, self.p.temporal_cap)
-        pull = self.p.k1 * temporal * (self.eta - sigma)
-        sigma_dot = pull + avoid
-        # pace the tube center at a speed the (speed-limited) robot can track, so it
-        # stays inside the tube where the safety guarantee holds.
-        speed = float(np.linalg.norm(sigma_dot))
-        if speed > self.p.sigma_speed_max:
-            sigma_dot = sigma_dot * (self.p.sigma_speed_max / speed)
-        return sigma_dot
+    # --------------------------- Stage 0b: closed-form radius (eq. 15)
+    def _radius(self, obstacles: List[ObstacleBall]) -> float:
+        p = self.p
+        s = math.exp(-p.nu * p.rho_max)
+        for obs in obstacles:
+            d_hat = float(np.linalg.norm(self.sigma - np.array([obs.x, obs.y]))) - obs.radius
+            s += math.exp(-p.nu * d_hat)
+        rho = -(1.0 / p.nu) * math.log(s)
+        return float(min(max(rho, p.rho_min), p.rho_max))
+
+    # --------------------------- Stage 1: velocity reference (eq. 16)
+    def _velocity_ref(self, x1: np.ndarray):
+        """r2 = -kappa1 * eps1 * (x1 - sigma) -- the desired velocity (points toward
+        the tube center). For a velocity-controlled diff-drive this IS the control
+        (Option 2: no Stage-2 acceleration layer)."""
+        err = x1 - self.sigma
+        e1 = float(np.linalg.norm(err)) / max(self.rho, 1e-6)
+        e1c = min(e1, self.p.e1_clamp)                    # guard the log barrier
+        eps1 = math.log((1.0 + e1c) / (1.0 - e1c))
+        return -self.p.kappa1 * eps1 * err, e1
 
     # ------------------------------------------------------------------- step
     def step(self, robot_xy, robot_theta: float,
@@ -147,87 +134,81 @@ class STTController:
         """Advance one control tick; returns (v, omega, debug)."""
         p = np.asarray(robot_xy, dtype=float)
 
-        # 1) adapt the tube center (integrate eq. 6) and radius (eq. 15).
-        # The center ODE is stiff near obstacles (avoidance term blows up), so we
-        # sub-step it and keep the last sigma_dot for the controller feedforward.
+        # 1) integrate the tube center (sub-stepped, speed-capped) + radius.
+        # sigma_speed_max keeps the center trackable by the speed-limited base.
         n = max(1, self.p.substeps)
         h = dt / n
-        avoid, d_hats, n_active = self._obstacle_terms(self.sigma, obstacles)
-        sigma_dot = self._sigma_dot(self.sigma, avoid)
+        n_active = 0
         for _ in range(n):
-            avoid, d_hats, n_active = self._obstacle_terms(self.sigma, obstacles)
-            sigma_dot = self._sigma_dot(self.sigma, avoid)
-            self.sigma = self.sigma + sigma_dot * h
+            sd, n_active = self._center_dynamics(self.sigma, obstacles)
+            sp = float(np.linalg.norm(sd))
+            if sp > self.p.sigma_speed_max:
+                sd = sd * (self.p.sigma_speed_max / sp)
+            self.sigma = self.sigma + sd * h
             self.t += h
-        self.rho = self._radius(d_hats)
+        self.rho = self._radius(obstacles)
 
-        # 2) Stage-1 control law (eq. 16): keep the robot inside the tube
-        err = p - self.sigma
-        e1 = float(np.linalg.norm(err) / max(self.rho, 1e-6))
-        e1_c = min(e1, self.p.e1_clamp)            # guard/soften the log barrier
-        eps1 = math.log((1.0 + e1_c) / (1.0 - e1_c))
-        # feedback pulls robot toward center; feedforward tracks the moving center
-        u = self.p.feedforward * sigma_dot - self.p.kappa1 * eps1 * err
+        # 2) Stage-1 velocity reference = desired 2D velocity vector
+        u, e1 = self._velocity_ref(p)
 
-        # 3) map desired velocity vector u -> diff-drive (v, omega)
-        v, omega = self.map_to_diff_drive(u, robot_theta)
+        # 3) map to (v, omega), then slew-rate limit for smooth cmd_vel
+        v_ref, w_ref = self.map_to_diff_drive(u, robot_theta)
+        v = self._slew(self.v_prev, v_ref, self.lim.a_v * dt, 0.0, self.lim.v_max)
+        w = self._slew(self.w_prev, w_ref, self.lim.a_w * dt, -self.lim.w_max, self.lim.w_max)
+        self.v_prev, self.w_prev = v, w
 
         dbg = STTDebug(
-            sigma=[float(self.sigma[0]), float(self.sigma[1])],
-            rho=self.rho, e1=e1,
-            u=[float(u[0]), float(u[1])], v=v, omega=omega,
-            dist_to_target=float(np.linalg.norm(self.eta - p)),
-            active_obstacles=n_active,
-        )
-        return v, omega, dbg
+            sigma=[float(self.sigma[0]), float(self.sigma[1])], rho=self.rho, e1=e1,
+            u=[float(u[0]), float(u[1])], v=v, omega=w,
+            dist_to_target=float(np.linalg.norm(self.eta - p)), active_obstacles=n_active)
+        return v, w, dbg
+
+    @staticmethod
+    def _slew(prev, target, max_step, lo, hi):
+        step = max(-max_step, min(max_step, target - prev))
+        return max(lo, min(hi, prev + step))
 
     # --------------------------------------------------------- diff-drive map
     def map_to_diff_drive(self, u, robot_theta: float) -> Tuple[float, float]:
-        """Convert a desired 2D velocity vector into (v, omega) for a diff-drive base.
-
-        Not part of the paper (its robot is holonomic).  We align heading to u and
-        gate forward speed by the heading error so the robot turns in place before
-        driving, keeping the body's lag behind the tube center small.
-        """
+        """Desired 2D velocity vector -> (v, omega). Standard unicycle steering:
+        omega = k*heading_error, v = |u|*cos(alpha) (smooth, 0 at +/-90 deg)."""
         u = np.asarray(u, dtype=float)
         speed = float(np.linalg.norm(u))
         if speed < 1e-6:
             return 0.0, 0.0
-        desired_heading = math.atan2(u[1], u[0])
-        alpha = _wrap(desired_heading - robot_theta)
-
-        # Standard unicycle steering of a desired velocity vector u:
-        #   omega = k * heading_error   (turn toward u)
-        #   v     = |u| * cos(alpha)    (project u onto the heading)
-        # cos() smoothly reduces forward speed as the heading error grows and reaches
-        # 0 at +/-90 deg (pure rotation) -- no discontinuity, so motion stays smooth.
+        alpha = _wrap(math.atan2(u[1], u[0]) - robot_theta)
         omega = max(-self.lim.w_max, min(self.lim.w_max, self.lim.k_omega * alpha))
-        v = speed * math.cos(alpha)
-        v = max(0.0, min(self.lim.v_max, v))        # forward-only; never reverse into the tube
+        v = max(0.0, min(self.lim.v_max, speed * math.cos(alpha)))
         return v, omega
 
 
 class StuckMonitor:
-    """Detects lack of progress toward the target so the brain can replan.
+    """Detects a genuine PHYSICAL stall so the brain can replan.
 
-    Emits STUCK if the best distance-to-target has not improved by `eps` metres
-    within `window_s` seconds.
+    STUCK = the robot has physically travelled less than `min_progress` metres over
+    the last `window_s` seconds. This does NOT fire when the robot is detouring
+    *around* an obstacle (it is still moving, just not straight at the goal) -- only
+    when it is actually going nowhere (blocked, pinned, or in a tight limit cycle).
     """
 
-    def __init__(self, window_s: float = 4.0, eps: float = 0.05):
+    def __init__(self, window_s: float = 5.0, min_progress: float = 0.10):
         self.window_s = window_s
-        self.eps = eps
-        self._best = math.inf
-        self._since_improve = 0.0
+        self.min_progress = min_progress
+        self._buf = deque()          # (elapsed_t, x, y)
+        self._t = 0.0
 
     def reset(self):
-        self._best = math.inf
-        self._since_improve = 0.0
+        self._buf.clear()
+        self._t = 0.0
 
-    def update(self, dist_to_target: float, dt: float) -> bool:
-        if dist_to_target < self._best - self.eps:
-            self._best = dist_to_target
-            self._since_improve = 0.0
-        else:
-            self._since_improve += dt
-        return self._since_improve >= self.window_s
+    def update(self, robot_xy, dt: float) -> bool:
+        self._t += dt
+        x, y = float(robot_xy[0]), float(robot_xy[1])
+        self._buf.append((self._t, x, y))
+        while self._buf and self._t - self._buf[0][0] > self.window_s:
+            self._buf.popleft()
+        # need a full window of history before judging
+        if not self._buf or (self._t - self._buf[0][0]) < self.window_s * 0.9:
+            return False
+        x0, y0 = self._buf[0][1], self._buf[0][2]
+        return math.hypot(x - x0, y - y0) < self.min_progress

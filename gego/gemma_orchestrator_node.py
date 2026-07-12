@@ -34,7 +34,13 @@ from sensor_msgs.msg import LaserScan, Image
 from std_msgs.msg import String, Float32MultiArray
 from rcl_interfaces.msg import SetParametersResult
 
+import os
+
+from ament_index_python.packages import get_package_share_directory
+
 from . import mock_planner
+from .context_builder import KnowledgeBase, ConversationMemory
+from .world_model import WorldModel
 
 try:
     from cv_bridge import CvBridge
@@ -54,18 +60,29 @@ SYSTEM_PROMPT = (
     "controller (the robot's 'nervous system') executes motion and avoids obstacles for you. "
     "Your job is to SEE (camera), UNDERSTAND the operator, TALK BACK, and DECIDE what to do.\n\n"
     "ALWAYS reply to the operator in the 'speech' field, in natural, friendly language.\n\n"
+    "SENSOR ROLES (do not confuse them): the CAMERA tells you WHAT objects are (their shape: cube, "
+    "cone, person). The LIDAR tells you WHERE things are and how far (it is AUTHORITATIVE for "
+    "geometry). NEVER call something a wall/obstacle from the image if the lidar says that direction "
+    "is clear. The SCENE block each turn gives you the grounded lidar facts and your pose.\n\n"
     "Choose an 'intent':\n"
-    "- CHAT: the operator is asking or chatting (e.g. 'what do you see?', 'where are you?'). "
-    "Describe the scene from the camera or answer them. NO movement.\n"
-    "- PLAN: the operator wants to go somewhere or to an object you CAN currently see. Give "
-    "'trajectory_waypoints' -- 3 to 4 control points (odom frame) -- and, for an object, a "
-    "'target' region. A spline is fitted through your points and a safety controller avoids fine "
-    "obstacles, so give the STRATEGIC route: to pass an obstacle, add ONE intermediate point "
-    "offset toward the side that has FREE space (a larger sector depth).\n"
+    "- CHAT: the operator is asking or chatting (e.g. 'what do you see?'). Name the objects you see "
+    "(camera) and describe openness from the lidar. NO movement.\n"
+    "- PLAN: the operator wants to move somewhere / to an object. You do NOT compute coordinates -- "
+    "you give a DIRECTION and the system computes the exact goal from the lidar. Provide "
+    "'goal_direction' (one of: front, front-left, front-right, left, right, back-left, back-right, "
+    "back) -- the direction the target/open space is in -- optionally 'goal_distance' (metres) and "
+    "'target_label' (the object). Pick an OPEN direction (see the scene). Do NOT output coordinates "
+    "or trajectory_waypoints.\n"
     "- SEARCH: the operator refers to an object you do NOT currently see. Say you'll look "
     "around and set 'search_for'. The system will rotate the robot and ask you again with new views.\n"
     "- ASK: the request is ambiguous (e.g. several matching objects). Put the question in 'question'.\n"
+    "- REMEMBER: the operator tells you a fact worth keeping for THIS environment (a landmark "
+    "location, a preference, a correction). Put the fact (in English) in 'fact'; it is saved to "
+    "session memory (this run only -- it resets when the robot restarts in a new place).\n"
     "- HALT: the operator wants to stop.\n\n"
+    "You have a KNOWLEDGE BASE (above) and MEMORY of the recent conversation -- use them. If the "
+    "operator refers to something discussed earlier ('the other one', 'go back there'), resolve it "
+    "from the conversation.\n\n"
     "FRAME: odom, metres. Robot pose is [x, y, theta(radians)]. Heading theta=0 faces +x. "
     "A point 1 m ahead of pose [2,0,0] is [3,0]; 1 m to its left is [2,1]. "
     "Lidar 'sector depth' is the nearest obstacle distance (m) per heading (0deg=front, +left). "
@@ -76,19 +93,18 @@ SYSTEM_PROMPT = (
     "cannot compute a route, use intent ASK instead of a null plan.\n\n"
     "Respond with ONLY one JSON object, no markdown. Include 'intent' and 'speech' always, plus "
     "only the fields relevant to the intent:\n"
-    '{"reasoning":"brief thoughts","intent":"CHAT|PLAN|SEARCH|ASK|HALT","speech":"reply to operator",'
-    '"trajectory_waypoints":[[x,y]],"target":{"label":"..","x":0,"y":0,"radius":0.3},'
-    '"question":"..","search_for":".."}\n\n'
+    '{"reasoning":"brief thoughts","intent":"CHAT|PLAN|SEARCH|ASK|REMEMBER|HALT","speech":"reply",'
+    '"goal_direction":"front|front-left|left|...","goal_distance":1.5,"target_label":"cube",'
+    '"question":"..","search_for":"..","fact":".."}\n\n'
     "Examples:\n"
     'Operator "what do you see?" -> {"reasoning":"describe scene","intent":"CHAT","speech":"I see a '
     'red cylinder ahead and a wall on my right."}\n'
-    'Operator "go to the trash can" (visible front-left, +30deg depth 1.6) -> {"reasoning":"trash '
-    'can front-left ~1.5m","intent":"PLAN","speech":"Heading to the trash can.",'
-    '"trajectory_waypoints":[[2.3,0.6],[2.9,1.1]],"target":{"label":"trash can","x":3.0,"y":1.2,"radius":0.3}}\n'
-    'Operator "go around the obstacle using the space on my left" (pose [1,0,0]; front +0deg depth '
-    '0.8 = obstacle ahead; left +90deg depth 2.2 = open) -> {"reasoning":"obstacle ~0.8m ahead, left '
-    'is open; route out to the left, forward past it, then back in","intent":"PLAN","speech":"Going '
-    'around it to the left.","trajectory_waypoints":[[1.4,0.7],[2.2,0.9],[3.0,0.3]]}\n'
+    'Operator "go to the cube on the left" (lidar: left 1.6m) -> {"reasoning":"cube is to the left, '
+    'lidar says 1.6m","intent":"PLAN","speech":"Heading to the cube on the left.",'
+    '"goal_direction":"left","target_label":"cube"}\n'
+    'Operator "go around the obstacle" (front blocked 0.8m, front-left open) -> {"reasoning":"front '
+    'is blocked, front-left is open -- go that way","intent":"PLAN","speech":"Going around to the '
+    'front-left.","goal_direction":"front-left"}\n'
     'Operator "find the yellow toolbox" (not in view) -> {"reasoning":"not in current frame","intent":'
     '"SEARCH","speech":"I don\'t see a yellow toolbox from here -- let me look around.","search_for":"yellow toolbox"}\n'
     'Operator "go to the box" (two boxes visible) -> {"reasoning":"two candidate boxes","intent":"ASK",'
@@ -100,6 +116,24 @@ def yaw_from_quat(q) -> float:
     siny = 2.0 * (q.w * q.z + q.x * q.y)
     cosy = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
     return math.atan2(siny, cosy)
+
+
+# compound names first so "front-left" isn't matched as "front"
+_DIR_WORDS = ['front-left', 'front-right', 'back-left', 'back-right',
+              'front', 'back', 'left', 'right']
+
+
+def _dir_from_text(text):
+    """Best-effort: pull a named direction out of free text (Gemma's speech/reasoning)."""
+    t = (text or '').lower()
+    for name in _DIR_WORDS:
+        if name in t or name.replace('-', ' ') in t:
+            return name
+    if 'forward' in t or 'ahead' in t or 'straight' in t:
+        return 'front'
+    if 'backward' in t or 'behind' in t or 'reverse' in t:
+        return 'back'
+    return None
 
 
 # 8 named directions in the robot frame (0=front, +left), by 45deg bucket index
@@ -133,9 +167,12 @@ class GemmaOrchestrator(Node):
     def __init__(self):
         super().__init__('gego_gemma_orchestrator')
 
-        self.declare_parameter('ollama_url', 'http://localhost:11434/api/generate')
+        self.declare_parameter('ollama_url', 'http://localhost:11434')
         self.declare_parameter('model', 'gemma3:4b')
         self.declare_parameter('use_vision', True)
+        self.declare_parameter('knowledge_dir', '')   # '' -> package share/gego/knowledge
+        self.declare_parameter('memory_turns', 8)      # rolling conversation window
+        self.declare_parameter('num_ctx', 8192)        # context window for /api/chat
         # planner backend: 'gemma' (VLM only) | 'mock' (no model) | 'auto' (VLM, fall
         # back to the heuristic planner if the model call fails/crashes)
         self.declare_parameter('planner', 'auto')
@@ -148,14 +185,30 @@ class GemmaOrchestrator(Node):
         self.declare_parameter('speak_language', 'Hindi')
         # low temperature -> deterministic output + far less cross-language drift
         self.declare_parameter('temperature', 0.15)
-        self.ollama_url = self.get_parameter('ollama_url').value
+        base = self.get_parameter('ollama_url').value
+        base = base.replace('/api/generate', '').replace('/api/chat', '').rstrip('/')
+        self.chat_url = base + '/api/chat'
         self.model = self.get_parameter('model').value
         self.use_vision = self.get_parameter('use_vision').value and _HAVE_CV
         self.planner = self.get_parameter('planner').value.lower()
         self.model_has_system = self.get_parameter('model_has_system').value
         self.speak_language = self.get_parameter('speak_language').value
         self.temperature = float(self.get_parameter('temperature').value)
+        self.num_ctx = int(self.get_parameter('num_ctx').value)
         self.add_on_set_parameters_callback(self._on_set_params)
+
+        # knowledge bible + rolling conversation memory (the context manager)
+        kdir = self.get_parameter('knowledge_dir').value
+        if not kdir:
+            try:
+                kdir = os.path.join(get_package_share_directory('gego'), 'knowledge')
+            except Exception:
+                kdir = ''
+        self.kb = KnowledgeBase(kdir)
+        self.memory = ConversationMemory(int(self.get_parameter('memory_turns').value))
+        self.world = WorldModel()   # grounded belief: pose + lidar geometry + objects
+        self.get_logger().info(
+            f'📖 Knowledge base loaded ({len(self.kb.system_text())} chars) from {kdir}')
 
         self.pose = None
         self.scan_msg = None
@@ -258,45 +311,38 @@ class GemmaOrchestrator(Node):
         threading.Thread(target=self._plan_worker, args=(command, replan),
                          daemon=True).start()
 
-    def build_prompt(self, command):
+    def build_system(self):
+        """System message = behaviour spec + the knowledge bible (cached by Ollama)."""
+        parts = []
+        if not self.model_has_system:      # else SYSTEM_PROMPT is baked into the model
+            parts.append(SYSTEM_PROMPT)
+        kb = self.kb.system_text()
+        if kb:
+            parts.append(kb)
+        return '\n\n'.join(parts)
+
+    def build_user(self, command):
+        """User message = grounded world-model scene (deterministic) + the command."""
         x, y, th = self.pose
-        depth = scan_sectors(self.scan_msg) if self.scan_msg is not None else 'unavailable'
-        # The operator may speak ANY language (English/Hindi/Indic/mixed) -- understand it.
-        # Keep reasoning and all JSON keys/values in English EXCEPT 'speech'.
-        if str(self.speak_language).lower() == 'match':
-            lang_rule = ("Write the 'speech' field in the SAME language the operator used. "
-                         "Keep 'reasoning' and all other JSON in English.")
-        else:
-            lang_rule = (f"Write the 'speech' field ENTIRELY in {self.speak_language} using its "
-                         f"native script. Use ONLY {self.speak_language} there -- do NOT mix in "
-                         f"words from English, Russian, or any other language. Keep 'reasoning' "
-                         f"and all other JSON fields in English. The operator may speak any "
-                         f"language; understand it regardless.")
-        # explicit blocked / open call-out so the model doesn't route into a wall
-        blocked, openest, open_d = [], None, -1.0
+        depth = scan_sectors(self.scan_msg) if self.scan_msg is not None else {}
+        # update the grounded world model from the sensors (lidar = geometry)
+        self.world.set_pose(x, y, th)
         if isinstance(depth, dict):
-            for name, d in depth.items():
-                dist = 99.0 if d == 'clear' else float(d)
-                if dist < 0.8:
-                    blocked.append(name)
-                if dist > open_d:
-                    open_d, openest = dist, name
-        obstacle_line = (
-            f"Obstacle distance (m) per direction: {json.dumps(depth)}. "
-            f"BLOCKED (do NOT route here): {blocked or 'none'}. "
-            f"Most open direction: {openest}. Steer the route through open space.")
-        context = (
-            f"{lang_rule}\n"
-            f"Operator: {command}\n"
-            f"Robot pose [x, y, theta_rad]: [{x:.2f}, {y:.2f}, {th:.2f}]\n"
-            f"{obstacle_line}")
-        # crosscheck log: exactly what the model receives (minus the image)
+            self.world.set_free(depth)
+            self.world.set_obstacle_count(sum(1 for d in depth.values() if d != 'clear'))
+        scene = self.world.describe()
+
+        if str(self.speak_language).lower() == 'match':
+            lang_rule = ("Write 'speech' in the SAME language the operator used. Keep "
+                         "'reasoning' and all other JSON in English.")
+        else:
+            lang_rule = (f"Write 'speech' ENTIRELY in {self.speak_language} (native script). "
+                         f"Use ONLY {self.speak_language} there -- do NOT mix in English, "
+                         f"Russian, or any other language. Keep 'reasoning' and other JSON in "
+                         f"English. The operator may speak any language; understand it.")
         self.get_logger().info(
-            f'📤 pose=[{x:.2f},{y:.2f},{th:.2f}] blocked={blocked or "none"} open={openest} '
-            f'depth={json.dumps(depth)}')
-        # If the model has the system prompt baked in (gego-brain Modelfile), don't resend it.
-        head = '' if self.model_has_system else (SYSTEM_PROMPT + "\n\n")
-        return head + context
+            f'📤 open={self.world.open_dirs()} blocked={self.world.blocked_dirs() or "none"}')
+        return f"{lang_rule}\n\nSCENE (grounded):\n{scene}\n\nOperator: {command}"
 
     def _plan_worker(self, command, replan):
         try:
@@ -340,6 +386,10 @@ class GemmaOrchestrator(Node):
 
         if intent == 'CHAT':
             self.speak(speech or 'Okay.')
+        elif intent == 'REMEMBER':
+            fact = parsed.get('fact') or ''
+            ok = self.kb.remember(fact) if fact else False
+            self.speak(speech or ('Noted, I will remember that.' if ok else 'Nothing to remember.'))
         elif intent == 'ASK':
             q = parsed.get('question') or speech or 'Could you clarify?'
             self.awaiting_answer = True
@@ -352,8 +402,7 @@ class GemmaOrchestrator(Node):
         else:  # PLAN
             if speech:
                 self.speak(speech)
-            self._publish_plan(parsed.get('trajectory_waypoints', []),
-                               parsed.get('target'), replan)
+            self._plan_to_goal(parsed, replan)
 
     @staticmethod
     def _clean_waypoints(wps):
@@ -382,23 +431,44 @@ class GemmaOrchestrator(Node):
             return None
         return (x, y, max(r, 0.1))
 
-    def _publish_plan(self, wps, target, replan):
-        """Send trajectory + goal region (goal excluded from obstacles downstream)."""
-        wps = self._clean_waypoints(wps)
-        if not wps:
-            # model chose PLAN but gave no usable coordinates -> don't move, ask for help
-            self.speak("I couldn't work out a safe path for that. Could you guide me a bit?")
+    def _plan_to_goal(self, parsed, replan):
+        """Turn Gemma's semantic goal (a named direction, or a known object label) into
+        a lidar-grounded goal POINT. The LLM never emits coordinates; the world model
+        computes them. STT + the spline handle the actual obstacle-avoiding path."""
+        goal, label = None, None
+        d = parsed.get('goal_direction')
+        if d:
+            goal = self.world.goal_from_direction(d, parsed.get('goal_distance'))
+        if goal is None:                    # try a known/tracked object by label
+            label = parsed.get('target_label') or (
+                parsed.get('target', {}).get('label') if isinstance(parsed.get('target'), dict) else None)
+            if label:
+                goal = self.world.object_position(label)
+        if goal is None:                    # legacy: cleaned explicit waypoints, if any
+            wps = self._clean_waypoints(parsed.get('trajectory_waypoints', []))
+            if wps:
+                self.target_pub.publish(Float32MultiArray(data=[]))
+                self.cmd_pub.publish(String(data='REPLAN' if replan else 'PLAN'))
+                self.publish_trajectory(wps)
+                return
+            # PLAN with no explicit direction: honour a direction mentioned in the
+            # speech/reasoning, else just head toward the most-open direction. Never
+            # stall the whole task asking "which way?" when the intent was clearly to move.
+            d = _dir_from_text(f"{parsed.get('speech','')} {parsed.get('reasoning','')}") \
+                or self.world.most_open_direction()
+            if d:
+                goal = self.world.goal_from_direction(d)
+                self.get_logger().info(f'PLAN had no goal_direction; using {d}')
+        if goal is None:
+            self.speak("Which direction should I head -- front, left, right?")
             self.awaiting_answer = True
             return
-        tgt = self._valid_target(target)
-        if tgt:
-            self.target_pub.publish(Float32MultiArray(data=list(tgt)))
-            self.get_logger().info(f"🎯 Target '{target.get('label','?')}' "
-                                   f"at ({tgt[0]:.2f},{tgt[1]:.2f}) r={tgt[2]:.2f}")
-        else:
-            self.target_pub.publish(Float32MultiArray(data=[]))
+        # publish the goal as a single waypoint + a goal region (excluded from obstacles)
+        self.target_pub.publish(Float32MultiArray(data=[goal[0], goal[1], 0.3]))
         self.cmd_pub.publish(String(data='REPLAN' if replan else 'PLAN'))
-        self.publish_trajectory(wps)
+        self.publish_trajectory([goal])
+        self.get_logger().info(
+            f"🎯 goal via {d or label} -> ({goal[0]:.2f}, {goal[1]:.2f})")
 
     # ---------------------------------------------------------- active search
     def start_search(self, thing, speech):
@@ -419,12 +489,13 @@ class GemmaOrchestrator(Node):
         try:
             parsed = self._gemma_plan(
                 f"You are scanning for: {self.search_for}. If you can SEE it now, PLAN a route "
-                f"to it with a target. If not, reply intent SEARCH.")
+                f"to it with a target. If not, reply intent SEARCH.", remember=False)
             intent = (parsed.get('intent') or 'SEARCH').upper()
-            if intent == 'PLAN' and parsed.get('trajectory_waypoints'):
+            if intent == 'PLAN' and (parsed.get('goal_direction')
+                                     or parsed.get('trajectory_waypoints')):
                 self.searching = False
                 self.speak(parsed.get('speech') or f'Found the {self.search_for}!')
-                self._publish_plan(parsed['trajectory_waypoints'], parsed.get('target'), False)
+                self._plan_to_goal(parsed, False)
             elif self.search_deg >= 360:
                 self.searching = False
                 self.cmd_pub.publish(String(data='HALT'))
@@ -440,27 +511,50 @@ class GemmaOrchestrator(Node):
         finally:
             self.planning = False
 
-    def _gemma_plan(self, command):
-        """Call the local VLM via Ollama; returns the parsed plan dict or raises."""
-        payload = {
-            'model': self.model,
-            'prompt': self.build_prompt(command),
-            'stream': False,
-            'format': 'json',
-            'options': {'temperature': self.temperature},
-        }
+    def _gemma_plan(self, command, remember=True):
+        """Call the local VLM via Ollama /api/chat with memory; returns the parsed dict.
+
+        Messages = [system(behaviour+bible)] + [recent conversation turns] + [current
+        state]. On success the turn is appended to the rolling conversation memory
+        (unless remember=False, e.g. for intermediate scan-step queries).
+        """
+        user = self.build_user(command)
+        messages = [{'role': 'system', 'content': self.build_system()}]
+        messages += self.memory.messages()
+        cur = {'role': 'user', 'content': user}
         has_img = bool(self.use_vision and self.last_image_b64)
         if has_img:
-            payload['images'] = [self.last_image_b64]
+            cur['images'] = [self.last_image_b64]
+        messages.append(cur)
 
-        resp = requests.post(self.ollama_url, json=payload, timeout=90)
+        payload = {
+            'model': self.model,
+            'messages': messages,
+            'stream': False,
+            'format': 'json',
+            'options': {'temperature': self.temperature, 'num_ctx': self.num_ctx},
+        }
+        resp = requests.post(self.chat_url, json=payload, timeout=120)
         if resp.status_code != 200:
             raise RuntimeError(f'Ollama {resp.status_code}: {resp.text[:200]}')
-        raw = resp.json().get('response', '')
+        raw = resp.json().get('message', {}).get('content', '')
         self.get_logger().info(f'📥 vision={"yes" if has_img else "NO"} | raw={raw[:300]}')
         parsed = self._extract_json(raw)
         if parsed is None:
             raise RuntimeError('no usable JSON plan in model response')
+        if remember:
+            # Store only a COMPACT action tag, NOT the scene description. Feeding the
+            # verbose "I see a cube..." speech back into history makes the model parrot
+            # its old perception instead of looking at the current frame. Perception must
+            # come fresh from the SCENE block + image every turn; memory is for task
+            # continuity (what was asked / what I did), not for what the world looks like.
+            self.memory.add('user', command)
+            act = (parsed.get('intent') or 'CHAT')
+            if parsed.get('goal_direction'):
+                act += f" -> {parsed['goal_direction']}"
+            if parsed.get('target_label'):
+                act += f" (target: {parsed['target_label']})"
+            self.memory.add('assistant', act)
         return parsed
 
     @staticmethod
@@ -512,7 +606,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

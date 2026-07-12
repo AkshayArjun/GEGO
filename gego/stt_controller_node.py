@@ -67,7 +67,7 @@ class STTControllerNode(Node):
         self.waypoint_spacing = self.get_parameter('waypoint_spacing').value
 
         self.ctrl = STTController(self.params, self.limits)
-        self.stuck = StuckMonitor(window_s=4.0, eps=0.05)
+        self.stuck = StuckMonitor(window_s=5.0, min_progress=0.10)
         self.tracker = ObstacleTracker(max_range_of_interest=2.0)
 
         # --- state ---
@@ -271,7 +271,7 @@ class STTControllerNode(Node):
         tw.angular.z = float(omega)
         self.cmd_pub.publish(tw)
 
-        if self.stuck.update(dbg.dist_to_target, self.dt):
+        if self.stuck.update([x, y], self.dt):
             self.active = False
             self.stop_robot()
             self.publish_feedback('STUCK', dist_to_target=round(dbg.dist_to_target, 3),
@@ -287,9 +287,14 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.stop_robot()
+        try:
+            if rclpy.ok():
+                node.stop_robot()
+        except Exception:
+            pass
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
