@@ -196,15 +196,14 @@ class STTController:
         desired_heading = math.atan2(u[1], u[0])
         alpha = _wrap(desired_heading - robot_theta)
 
+        # Standard unicycle steering of a desired velocity vector u:
+        #   omega = k * heading_error   (turn toward u)
+        #   v     = |u| * cos(alpha)    (project u onto the heading)
+        # cos() smoothly reduces forward speed as the heading error grows and reaches
+        # 0 at +/-90 deg (pure rotation) -- no discontinuity, so motion stays smooth.
         omega = max(-self.lim.w_max, min(self.lim.w_max, self.lim.k_omega * alpha))
-
-        gate_rad = math.radians(self.lim.turn_in_place_deg)
-        if abs(alpha) >= gate_rad:
-            gate = 0.0                              # turn in place first
-        else:
-            gate = math.cos(alpha)                  # slow while turning
-        v = speed * gate
-        v = max(-self.lim.v_max, min(self.lim.v_max, v))
+        v = speed * math.cos(alpha)
+        v = max(0.0, min(self.lim.v_max, v))        # forward-only; never reverse into the tube
         return v, omega
 
 

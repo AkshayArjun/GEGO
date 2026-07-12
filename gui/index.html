@@ -1,268 +1,285 @@
 <!DOCTYPE html>
-<html lang="en">
+<html class="dark" lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>GEGO — Mission Control</title>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>GEGO Mission Control</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms"></script>
 <script src="https://cdn.jsdelivr.net/npm/eventemitter2@6.4.9/lib/eventemitter2.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL@20..48,100..700,0..1&display=block" rel="stylesheet"/>
+<script>
+tailwind.config = { darkMode:'class', theme:{ extend:{
+  colors:{
+    background:'#0a0a0a', surface:'#131313',
+    'surface-container-low':'#101112', 'surface-container':'#141517',
+    'surface-container-high':'#1c1e21', 'surface-container-highest':'#222428',
+    'surface-variant':'#1a1c1e', 'on-surface':'#f0f2f4', 'on-surface-variant':'#c4c7c8',
+    'outline':'#8e9193', 'outline-variant':'#3f4246', primary:'#ffffff',
+    cyan:'#00e5ff', green:'#00ff66', amber:'#ffb300', error:'#ff4d4d',
+  },
+  fontFamily:{ sans:['Hanken Grotesk','system-ui','sans-serif'], mono:['JetBrains Mono','monospace'] },
+}}}
+</script>
 <style>
-:root{
-  --bg:#0B0F14; --panel:#141A22; --border:#263340;
-  --green:#2FD07A; --amber:#F5A623; --red:#FF4D4D; --cyan:#35C4E8;
-  --text:#E6EDF3; --muted:#8A98A8;
-}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
-body{
-  margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-  background:var(--bg);color:var(--text);
-  max-width:520px;margin:0 auto;padding:10px 10px 96px;min-height:100vh;
-}
-.mono{font-family:ui-monospace,'SF Mono',Consolas,monospace;}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;overflow:hidden;margin-bottom:10px;}
-
-/* top bar */
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 4px 12px;}
-.brand{font-weight:800;letter-spacing:2px;font-size:18px;display:flex;align-items:center;gap:8px;}
-.brand .bot{color:var(--cyan);}
-.chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;}
-.pill{font-size:11px;padding:4px 9px;border-radius:999px;border:1px solid var(--border);display:flex;align-items:center;gap:6px;color:var(--muted);}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--red);}
-.dot.on{background:var(--green);box-shadow:0 0 8px var(--green);}
-
-/* status ribbon */
-.ribbon{padding:12px 16px;font-weight:700;letter-spacing:1px;text-align:center;font-size:15px;
-  background:#10202a;color:var(--cyan);border:1px solid var(--border);border-radius:16px;margin-bottom:10px;transition:.3s;}
-.ribbon.plan{color:var(--cyan);background:rgba(53,196,232,.08);border-color:rgba(53,196,232,.4);}
-.ribbon.replan{color:var(--amber);background:rgba(245,166,35,.08);border-color:rgba(245,166,35,.4);}
-.ribbon.reached{color:var(--green);background:rgba(47,208,122,.08);border-color:rgba(47,208,122,.4);}
-.ribbon.halt,.ribbon.stuck{color:var(--red);background:rgba(255,77,77,.1);border-color:rgba(255,77,77,.5);}
-
-/* camera */
-.cam{position:relative;background:#000;aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;}
-#cam_img{width:100%;height:100%;object-fit:contain;}
-.cam .nosig{position:absolute;color:var(--muted);font-size:13px;}
-#bbox{position:absolute;inset:0;pointer-events:none;}
-
-/* map */
-.hdr{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;padding:8px 12px;border-bottom:1px solid var(--border);}
-#map{width:100%;height:240px;display:block;background:#0a1219;}
-
-/* feedback */
-.feedback{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;}
-.feedback .ico{color:var(--cyan);font-size:18px;line-height:1.3;}
-#fb_text{font-size:14px;color:var(--text);}
-
-/* telemetry */
-.tel{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;}
-.tel .t{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:10px 6px;text-align:center;}
-.tel .tl{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;}
-.tel .tv{font-size:18px;font-weight:700;color:var(--cyan);margin-top:2px;}
-
-/* halt */
-.halt{width:100%;padding:16px;border:none;border-radius:16px;background:var(--red);color:#fff;
-  font-weight:800;font-size:17px;letter-spacing:2px;margin-bottom:10px;cursor:pointer;box-shadow:0 6px 18px rgba(255,77,77,.3);}
-.halt:active{transform:scale(.98);}
-
-/* command bar */
-.cmdbar{position:fixed;bottom:0;left:0;right:0;max-width:520px;margin:0 auto;padding:10px;
-  background:linear-gradient(to top,var(--bg) 70%,transparent);display:flex;gap:8px;align-items:center;}
-#cmd_in{flex:1;padding:14px 16px;border-radius:999px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:15px;outline:none;}
-.round{width:52px;height:52px;border-radius:50%;border:none;font-size:20px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#fff;}
-#send{background:var(--border);}
-#mic{background:var(--cyan);color:#04121a;}
-#mic.rec{background:var(--green);animation:pulse 1.3s infinite;}
-@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(47,208,122,.5);}70%{box-shadow:0 0 0 16px rgba(47,208,122,0);}100%{box-shadow:0 0 0 0 rgba(47,208,122,0);}}
+  body{ background:#0a0a0a; color:#f0f2f4;
+    background-image:radial-gradient(circle at top right,rgba(0,229,255,.03),transparent 40%),
+                     radial-gradient(circle at bottom left,rgba(0,255,102,.02),transparent 40%); }
+  .label{ font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+  .mono{ font-family:'JetBrains Mono',monospace; }
+  .glow-cyan{ text-shadow:0 0 8px rgba(0,229,255,.5); }
+  .glow-green{ text-shadow:0 0 8px rgba(0,255,102,.5); }
+  .glow-amber{ text-shadow:0 0 8px rgba(255,179,0,.5); }
+  .glow-error{ text-shadow:0 0 8px rgba(255,77,77,.5); }
+  .card{ background:linear-gradient(180deg,#141517 0%,#101112 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 4px 20px rgba(0,0,0,.4); }
+  .scrollbar-hide::-webkit-scrollbar{ display:none; } .scrollbar-hide{ scrollbar-width:none; }
+  @keyframes pulse-ring{0%{box-shadow:0 0 0 0 rgba(0,255,102,.5)}70%{box-shadow:0 0 0 14px rgba(0,255,102,0)}100%{box-shadow:0 0 0 0 rgba(0,255,102,0)}}
+  .rec{ animation:pulse-ring 1.3s infinite; }
+  .mate{ font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; line-height:1;
+    -webkit-font-feature-settings:'liga'; -webkit-font-smoothing:antialiased; }
 </style>
 </head>
-<body>
+<body class="h-screen w-screen flex flex-col font-sans antialiased overflow-hidden">
 
-<div class="topbar">
-  <div class="brand"><span class="bot">◈</span>GEGO</div>
-  <div class="chips">
-    <div class="pill"><span id="ros_dot" class="dot"></span><span id="ros_txt">OFFLINE</span></div>
-    <div class="pill" id="brain_chip">brain: —</div>
+<!-- ================= TOP BAR ================= -->
+<header class="fixed top-0 w-full z-50 flex justify-between items-center px-4 md:px-8 h-14 bg-surface-container/90 backdrop-blur border-b border-outline-variant/50">
+  <div class="flex items-center gap-4">
+    <h1 class="text-lg md:text-xl font-medium text-primary tracking-tight">GEGO <span class="hidden sm:inline text-on-surface-variant font-light">Mission Control</span></h1>
+    <div class="h-4 w-px bg-outline-variant hidden md:block"></div>
+    <div id="status" class="flex items-center gap-2">
+      <div id="status_dot" class="w-2 h-2 rounded-full bg-cyan"></div>
+      <span id="status_text" class="label text-cyan glow-cyan">IDLE</span>
+    </div>
   </div>
-</div>
+  <div class="flex items-center gap-4">
+    <!-- Language toggle -->
+    <div class="flex items-center border border-outline-variant/60 rounded overflow-hidden h-8 mono text-xs">
+      <button id="lang_en" class="px-3 h-full bg-surface-variant text-primary">EN</button>
+      <button id="lang_hi" class="px-3 h-full text-on-surface-variant hover:bg-surface-variant/60 transition">हिन्दी</button>
+    </div>
+    <!-- Connection -->
+    <div class="flex items-center gap-2">
+      <div id="ros_dot" class="w-2 h-2 rounded-full bg-error"></div>
+      <span id="ros_txt" class="label text-on-surface-variant hidden sm:inline">OFFLINE</span>
+    </div>
+    <!-- Mute -->
+    <button id="mute" title="Toggle voice" class="text-on-surface-variant hover:text-primary transition"><span class="mate text-[20px]">volume_up</span></button>
+  </div>
+</header>
 
-<div id="ribbon" class="ribbon">AWAITING COMMAND</div>
+<!-- ================= MAIN ================= -->
+<main class="flex-1 mt-14 mb-16 p-3 md:p-4 flex flex-col md:flex-row gap-3 md:gap-4 overflow-hidden">
 
-<div class="card cam">
-  <span class="nosig">[ NO CAMERA SIGNAL ]</span>
-  <img id="cam_img" alt="">
-  <canvas id="bbox"></canvas>
-</div>
+  <!-- Tactical map (desktop only) -->
+  <section class="hidden md:flex flex-col w-1/4 min-w-[260px] card rounded-lg border border-outline-variant/50 overflow-hidden">
+    <div class="px-4 py-3 border-b border-outline-variant/50 flex justify-between items-center">
+      <h2 class="label text-on-surface tracking-widest">Tactical Map</h2>
+      <span class="mono text-xs text-cyan/80">EGOCENTRIC</span>
+    </div>
+    <div class="flex-1 relative bg-surface-container-low">
+      <canvas id="map" class="absolute inset-0 w-full h-full"></canvas>
+    </div>
+    <div class="px-4 py-3 border-t border-outline-variant/50 flex justify-between">
+      <div><div class="label text-[10px] text-cyan/70">Heading</div><div id="tel_h" class="mono text-cyan glow-cyan">0&deg;</div></div>
+      <div class="text-right"><div class="label text-[10px] text-amber/70">Obstacles</div><div id="tel_o2" class="mono text-primary">0</div></div>
+    </div>
+  </section>
 
-<div class="card">
-  <div class="hdr">Tactical Map · egocentric</div>
-  <canvas id="map"></canvas>
-</div>
+  <!-- Camera feed -->
+  <section class="flex-1 card rounded-lg border border-outline-variant/50 overflow-hidden flex flex-col relative min-h-[220px]">
+    <div class="px-4 py-3 absolute top-0 w-full z-20 flex justify-between items-center bg-gradient-to-b from-surface-container/90 to-transparent">
+      <h2 class="label text-primary tracking-widest drop-shadow">Optical Feed</h2>
+      <span id="cam_pill" class="px-2 py-0.5 rounded-sm bg-error/90 text-white mono text-[10px] tracking-wider">LIVE</span>
+    </div>
+    <div class="flex-1 relative bg-black flex items-center justify-center overflow-hidden">
+      <span class="absolute text-on-surface-variant label text-xs">[ NO CAMERA SIGNAL ]</span>
+      <img id="cam" class="absolute inset-0 w-full h-full object-contain" alt=""/>
+      <!-- scan shimmer shown during LOOKING AROUND -->
+      <div id="scan_overlay" class="absolute inset-0 hidden items-center justify-center pointer-events-none">
+        <span class="mate text-amber text-[64px] animate-spin glow-amber" style="animation-duration:3s">radar</span>
+      </div>
+    </div>
+  </section>
 
-<div class="card feedback">
-  <div class="ico" id="spk">🔊</div>
-  <div id="fb_text">System initialized. Waiting for ROSBridge…</div>
-</div>
+  <!-- Conversation -->
+  <section class="flex flex-col w-full md:w-1/3 md:max-w-sm card rounded-lg border border-outline-variant/50 overflow-hidden flex-1 md:flex-none">
+    <div class="px-4 py-3 border-b border-outline-variant/50 flex justify-between items-center">
+      <h2 class="label text-on-surface tracking-widest">Conversation</h2>
+      <span id="speaking" class="mate text-cyan text-[18px] opacity-0 transition">graphic_eq</span>
+    </div>
+    <div id="chat" class="flex-1 overflow-y-auto p-4 space-y-4 flex flex-col scrollbar-hide"></div>
+    <div class="p-3 border-t border-outline-variant/50 flex flex-col gap-2">
+      <div class="flex items-center gap-2">
+        <input id="cmd" type="text" placeholder="Say or type anything…"
+          class="flex-1 bg-surface-variant border border-outline-variant/50 rounded py-2.5 px-3 text-sm text-on-surface placeholder-on-surface-variant focus:border-cyan/50 focus:outline-none"/>
+        <button id="send" class="w-10 h-10 rounded bg-surface-variant border border-outline-variant/50 text-cyan hover:bg-surface-container-highest transition flex items-center justify-center"><span class="mate text-[18px]">send</span></button>
+        <button id="mic" class="w-10 h-10 rounded bg-cyan text-[#04121a] flex items-center justify-center active:scale-95 transition"><span class="mate text-[18px]">mic</span></button>
+      </div>
+    </div>
+  </section>
+</main>
 
-<div class="tel">
-  <div class="t"><div class="tl">Speed</div><div class="tv mono" id="tv_v">0.00</div></div>
-  <div class="t"><div class="tl">Turn</div><div class="tv mono" id="tv_w">0.00</div></div>
-  <div class="t"><div class="tl">Dist</div><div class="tv mono" id="tv_d">—</div></div>
-  <div class="t"><div class="tl">Obs</div><div class="tv mono" id="tv_o">0</div></div>
-</div>
-
-<button class="halt" id="halt_btn">■ HALT</button>
-
-<div class="cmdbar">
-  <input id="cmd_in" placeholder="Type a command…" autocomplete="off">
-  <button class="round" id="send">➤</button>
-  <button class="round" id="mic">🎤</button>
-</div>
+<!-- ================= FOOTER ================= -->
+<footer class="fixed bottom-0 w-full z-50 h-16 bg-surface-container/95 backdrop-blur border-t border-outline-variant/50 flex items-center justify-between px-4 md:px-8">
+  <div class="flex gap-5 md:gap-8 overflow-x-auto scrollbar-hide items-center">
+    <div class="flex flex-col min-w-[74px] border-l-2 border-cyan pl-2"><span class="label text-[10px] text-cyan/80">Speed</span><span id="tel_v" class="mono text-[15px] text-primary glow-cyan">0.00</span></div>
+    <div class="flex flex-col min-w-[74px] border-l-2 border-on-surface-variant/30 pl-2"><span class="label text-[10px] text-on-surface-variant">Turn</span><span id="tel_w" class="mono text-[15px] text-primary">0.00</span></div>
+    <div class="flex flex-col min-w-[80px] border-l-2 border-amber/50 pl-2"><span class="label text-[10px] text-amber/80">Goal Dist</span><span id="tel_d" class="mono text-[15px] text-primary">—</span></div>
+    <div class="flex flex-col min-w-[74px] border-l-2 border-green/50 pl-2"><span class="label text-[10px] text-green/80">Obstacles</span><span id="tel_o" class="mono text-[15px] text-primary glow-green">0</span></div>
+  </div>
+  <button id="halt" class="ml-4 bg-error hover:bg-[#ff3333] text-white label text-sm px-6 md:px-10 h-11 rounded flex items-center gap-2 tracking-widest active:scale-[.98] transition border border-white/20 shadow-[0_0_15px_rgba(255,77,77,.4)]">
+    <span class="mate text-[20px]">stop_circle</span> HALT
+  </button>
+</footer>
 
 <script>
-// ---------- config ----------
-const HOST = window.location.hostname || 'localhost';
-const ROSBRIDGE_URL = `ws://${HOST}:9090`;
-const VIDEO_URL = `http://${HOST}:8080/stream?topic=/camera/image_raw&type=mjpeg`; // web_video_server
-
-// ---------- ROS connection ----------
-const ros = new ROSLIB.Ros({ url: ROSBRIDGE_URL });
-const rosDot = document.getElementById('ros_dot'), rosTxt = document.getElementById('ros_txt');
-ros.on('connection', () => { rosDot.classList.add('on'); rosTxt.textContent='LINKED';
-  document.getElementById('cam_img').src = VIDEO_URL; say('ROSBridge connected.'); });
-ros.on('error',  () => { rosDot.classList.remove('on'); rosTxt.textContent='ERROR'; });
-ros.on('close',  () => { rosDot.classList.remove('on'); rosTxt.textContent='OFFLINE'; });
-
-function T(name, type){ return new ROSLIB.Topic({ros, name, messageType:type}); }
-
-// ---------- publishers ----------
-const pubCommand = T('/gego/user_command','std_msgs/String');
-const pubCtrl    = T('/gego/command','std_msgs/String');
-function sendCommand(text){
-  if(!text.trim()) return;
-  pubCommand.publish(new ROSLIB.Message({data:text}));
-  setFeedback('▶ '+text); }
-function halt(){ pubCtrl.publish(new ROSLIB.Message({data:'HALT'})); setRibbon('HALTED','halt'); }
-
-// ---------- feedback + TTS ----------
+// ================= config =================
+const HOST = location.hostname || 'localhost';
+const VIDEO_URL = `http://${HOST}:8080/stream?topic=/camera/image_raw&type=mjpeg`;
+let currentLang = 'en';              // 'en' | 'hi'
 let ttsOn = true;
-document.getElementById('spk').onclick = ()=>{ ttsOn=!ttsOn; document.getElementById('spk').textContent = ttsOn?'🔊':'🔇'; };
-function setFeedback(t){ document.getElementById('fb_text').textContent = t; }
-function say(t){ setFeedback(t); if(ttsOn && window.speechSynthesis){ try{ speechSynthesis.speak(new SpeechSynthesisUtterance(t)); }catch(e){} } }
 
-const ribbon = document.getElementById('ribbon');
-function setRibbon(txt, cls){ ribbon.textContent = txt; ribbon.className = 'ribbon '+(cls||''); }
+// ================= ROS =================
+const ros = new ROSLIB.Ros({ url:`ws://${HOST}:9090` });
+const rd = document.getElementById('ros_dot'), rt = document.getElementById('ros_txt');
+ros.on('connection', ()=>{ rd.className='w-2 h-2 rounded-full bg-green'; rt.textContent='LINKED';
+  document.getElementById('cam').src = VIDEO_URL; addMsg('gego','GEGO online. How can I help?'); });
+ros.on('error', ()=>{ rd.className='w-2 h-2 rounded-full bg-error'; rt.textContent='ERROR'; });
+ros.on('close', ()=>{ rd.className='w-2 h-2 rounded-full bg-error'; rt.textContent='OFFLINE'; });
+const T=(n,t)=>new ROSLIB.Topic({ros,name:n,messageType:t});
 
-// ---------- subscriptions ----------
-T('/gego/operator_feedback','std_msgs/String').subscribe(m => say(m.data));
+const pubCmd = T('/gego/user_command','std_msgs/String');
+const pubCtrl= T('/gego/command','std_msgs/String');
 
-T('/gego/stt_feedback','std_msgs/String').subscribe(m => {
-  let d={}; try{ d=JSON.parse(m.data); }catch(e){ return; }
+// ================= status ribbon =================
+const sDot=document.getElementById('status_dot'), sTxt=document.getElementById('status_text');
+const STATES={
+  IDLE:['bg-cyan','text-cyan glow-cyan'], THINKING:['bg-cyan','text-cyan glow-cyan'],
+  MOVING:['bg-green','text-green glow-green'], REPLANNING:['bg-amber','text-amber glow-amber'],
+  'LOOKING AROUND':['bg-amber','text-amber glow-amber'], 'ASKING YOU':['bg-amber','text-amber glow-amber'],
+  REACHED:['bg-green','text-green glow-green'], STUCK:['bg-error','text-error glow-error'],
+  HALTED:['bg-error','text-error glow-error'],
+};
+function setStatus(s){ const c=STATES[s]||STATES.IDLE;
+  sDot.className=`w-2 h-2 rounded-full ${c[0]}`; sTxt.className=`label ${c[1]}`; sTxt.textContent=s;
+  document.getElementById('scan_overlay').style.display = (s==='LOOKING AROUND')?'flex':'none'; }
+
+// ================= chat =================
+const chat=document.getElementById('chat');
+function addMsg(who, text){
+  const wrap=document.createElement('div');
+  const isG = who==='gego';
+  wrap.className = 'flex flex-col gap-1 w-full '+(isG?'items-start':'items-end');
+  const q = isG && /[?？]$/.test(text.replace(/^[❓\s]+/,'').trim());
+  wrap.innerHTML = `
+    <span class="label text-[10px] ${isG?(q?'text-amber glow-amber':'text-cyan'):'text-on-surface-variant'} px-1">${isG?'GEGO':'Operator'}</span>
+    <div class="max-w-[85%] rounded-lg ${isG?'rounded-tl-none':'rounded-tr-none'} px-4 py-2.5 text-sm shadow
+      ${isG ? (q?'bg-surface-variant/80 border-l-2 border-l-amber border border-amber/30 text-[#fff]'
+                : 'bg-surface-variant/80 border border-cyan/20 text-primary')
+            : 'bg-surface-container-highest border border-outline-variant/50 text-on-surface'}">
+      ${isG?'<span class="mate text-[16px] text-cyan/80 align-middle mr-1">volume_up</span>':''}<span>${escapeHtml(text)}</span>
+    </div>`;
+  chat.appendChild(wrap); chat.scrollTop=chat.scrollHeight;
+}
+function escapeHtml(s){ const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
+
+// operator messages (typed OR spoken via ASR node) — single source of truth
+T('/gego/user_command','std_msgs/String').subscribe(m=>{ addMsg('op', m.data); setStatus('THINKING'); });
+// GEGO replies
+T('/gego/operator_feedback','std_msgs/String').subscribe(m=>{
+  const t=m.data; addMsg('gego', t); speak(t);
+  if(/^[❓]/.test(t) || /[?？]\s*$/.test(t)) setStatus('ASKING YOU');
+});
+// command channel -> ribbon
+T('/gego/command','std_msgs/String').subscribe(m=>{ const c=(m.data||'').toUpperCase();
+  if(c==='PLAN') setStatus('MOVING'); else if(c==='REPLAN') setStatus('REPLANNING'); else if(c==='HALT') setStatus('HALTED'); });
+// STT feedback -> ribbon + telemetry
+T('/gego/stt_feedback','std_msgs/String').subscribe(m=>{ let d={}; try{d=JSON.parse(m.data)}catch(e){return;}
   const s=(d.status||'').toUpperCase();
-  if(s==='STUCK')      setRibbon('STUCK — replanning','stuck');
-  else if(s==='REACHED')  setRibbon('TARGET REACHED','reached');
-  else if(s==='PROGRESS') setRibbon('EXECUTING','plan');
-  if(d.dist_to_target!=null) document.getElementById('tv_d').textContent = (+d.dist_to_target).toFixed(2);
-  if(d.active_obstacles!=null) document.getElementById('tv_o').textContent = d.active_obstacles;
+  if(s==='STUCK') setStatus('STUCK'); else if(s==='REACHED') setStatus('REACHED');
+  else if(s==='SCAN_STEP') setStatus('LOOKING AROUND'); else if(s==='PROGRESS') setStatus('MOVING');
+  if(d.dist_to_target!=null){ const v=(+d.dist_to_target).toFixed(2); tel_d.textContent=v+' m'; }
+  if(d.active_obstacles!=null){ tel_o.textContent=d.active_obstacles; tel_o2.textContent=d.active_obstacles; }
 });
+T('/cmd_vel','geometry_msgs/Twist').subscribe(m=>{ tel_v.textContent=(+m.linear.x).toFixed(2); tel_w.textContent=(+m.angular.z).toFixed(2); });
+T('/gego/tts_speaking','std_msgs/Bool').subscribe(m=>{ document.getElementById('speaking').style.opacity=m.data?'1':'0'; });
 
-T('/gego/command','std_msgs/String').subscribe(m => {
-  const c=(m.data||'').toUpperCase();
-  if(c==='PLAN') setRibbon('PLANNING','plan');
-  else if(c==='REPLAN') setRibbon('REPLANNING','replan');
-  else if(c==='HALT') setRibbon('HALTED','halt');
-});
+// ================= tactical map (egocentric radar) =================
+const map=document.getElementById('map'), mx=map.getContext('2d');
+function fit(){ map.width=map.clientWidth; map.height=map.clientHeight; } window.addEventListener('resize',fit); setTimeout(fit,200);
+let robot={x:0,y:0,yaw:0}, waypoints=[], scanPts=[], goal=null; const SCALE=30;
+const yawq=q=>Math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
+function toLocal(px,py){ const dx=px-robot.x,dy=py-robot.y,c=Math.cos(robot.yaw),s=Math.sin(robot.yaw); return {f:dx*c+dy*s,l:-dx*s+dy*c}; }
+function toScr(f,l){ return {x:map.width/2 - l*SCALE, y:map.height*0.6 - f*SCALE}; }
+T('/odom','nav_msgs/Odometry').subscribe(m=>{ robot.x=m.pose.pose.position.x; robot.y=m.pose.pose.position.y; robot.yaw=yawq(m.pose.pose.orientation);
+  tel_h.innerHTML=Math.round((robot.yaw*180/Math.PI+360)%360)+'&deg;'; });
+T('/gego/trajectory','geometry_msgs/PoseArray').subscribe(m=>{ waypoints=m.poses.map(p=>[p.position.x,p.position.y]); });
+T('/gego/target','std_msgs/Float32MultiArray').subscribe(m=>{ goal = m.data.length>=3?[m.data[0],m.data[1],m.data[2]]:null; });
+T('/scan','sensor_msgs/LaserScan').subscribe(m=>{ const p=[]; for(let i=0;i<m.ranges.length;i+=3){ const r=m.ranges[i];
+  if(!isFinite(r)||r<m.range_min||r>m.range_max) continue; const a=m.angle_min+i*m.angle_increment; p.push([r*Math.cos(a),r*Math.sin(a)]); } scanPts=p; });
+function draw(){ if(map.width){ mx.clearRect(0,0,map.width,map.height);
+  mx.strokeStyle='rgba(63,66,70,.5)'; mx.lineWidth=1;
+  for(let g=0;g<map.width;g+=SCALE){mx.beginPath();mx.moveTo(g,0);mx.lineTo(g,map.height);mx.stroke();}
+  for(let g=0;g<map.height;g+=SCALE){mx.beginPath();mx.moveTo(0,g);mx.lineTo(map.width,g);mx.stroke();}
+  const c=toScr(0,0);
+  mx.strokeStyle='rgba(0,229,255,.4)'; mx.setLineDash([3,4]); mx.beginPath(); mx.arc(c.x,c.y,0.5*SCALE,0,7); mx.stroke(); mx.setLineDash([]);
+  mx.fillStyle='#ff4d4d'; scanPts.forEach(([fx,fy])=>{const s=toScr(fx,fy);mx.beginPath();mx.arc(s.x,s.y,2,0,7);mx.fill();});
+  if(goal){ const L=toLocal(goal[0],goal[1]),s=toScr(L.f,L.l); mx.strokeStyle='#00ff66'; mx.lineWidth=2; mx.beginPath(); mx.arc(s.x,s.y,Math.max(6,goal[2]*SCALE),0,7); mx.stroke(); }
+  if(waypoints.length){ mx.strokeStyle='#00e5ff'; mx.lineWidth=1.5; mx.beginPath(); mx.moveTo(c.x,c.y);
+    waypoints.forEach(([wx,wy])=>{const L=toLocal(wx,wy),s=toScr(L.f,L.l);mx.lineTo(s.x,s.y);}); mx.stroke();
+    waypoints.forEach(([wx,wy],i)=>{const L=toLocal(wx,wy),s=toScr(L.f,L.l);mx.fillStyle=i===waypoints.length-1?'#00ff66':'#00e5ff';mx.beginPath();mx.arc(s.x,s.y,i===waypoints.length-1?5:3,0,7);mx.fill();}); }
+  mx.save(); mx.translate(c.x,c.y); mx.fillStyle='#fff'; mx.beginPath(); mx.moveTo(0,-9); mx.lineTo(6,7); mx.lineTo(-6,7); mx.closePath(); mx.fill(); mx.restore();
+} requestAnimationFrame(draw); } requestAnimationFrame(draw);
 
-T('/cmd_vel','geometry_msgs/Twist').subscribe(m => {
-  document.getElementById('tv_v').textContent = (+m.linear.x).toFixed(2);
-  document.getElementById('tv_w').textContent = (+m.angular.z).toFixed(2);
-});
+// ================= commands =================
+function send(t){ if(!t.trim())return; pubCmd.publish(new ROSLIB.Message({data:t})); }
+const cmd=document.getElementById('cmd');
+document.getElementById('send').onclick=()=>{ send(cmd.value); cmd.value=''; };
+cmd.addEventListener('keydown',e=>{ if(e.key==='Enter'){ send(cmd.value); cmd.value=''; }});
+document.getElementById('halt').onclick=()=>{ pubCtrl.publish(new ROSLIB.Message({data:'HALT'})); setStatus('HALTED'); };
 
-// ---------- egocentric tactical map ----------
-const map = document.getElementById('map'), mctx = map.getContext('2d');
-function fit(){ map.width = map.clientWidth; map.height = 240; }
-window.addEventListener('resize', fit); fit();
-
-let robot = {x:0,y:0,yaw:0}, waypoints = [], scanPts = [];
-const SCALE = 34; // px per metre
-
-function yawFromQuat(q){ return Math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)); }
-function toLocal(px,py){ // odom point -> robot frame (forward, left)
-  const dx=px-robot.x, dy=py-robot.y, c=Math.cos(robot.yaw), s=Math.sin(robot.yaw);
-  return { f: dx*c+dy*s, l:-dx*s+dy*c }; }
-function toScreen(f,l){ return { x: map.width/2 - l*SCALE, y: map.height*0.62 - f*SCALE }; }
-
-T('/odom','nav_msgs/Odometry').subscribe(m => {
-  robot.x=m.pose.pose.position.x; robot.y=m.pose.pose.position.y;
-  robot.yaw=yawFromQuat(m.pose.pose.orientation);
-});
-T('/gego/trajectory','geometry_msgs/PoseArray').subscribe(m => {
-  waypoints = m.poses.map(p=>[p.position.x,p.position.y]);
-});
-T('/scan','sensor_msgs/LaserScan').subscribe(m => {
-  const pts=[]; for(let i=0;i<m.ranges.length;i+=3){ const r=m.ranges[i];
-    if(!isFinite(r)||r<m.range_min||r>m.range_max) continue;
-    const a=m.angle_min+i*m.angle_increment; pts.push([r*Math.cos(a), r*Math.sin(a)]); }
-  scanPts=pts;
-});
-
-function drawMap(){
-  mctx.clearRect(0,0,map.width,map.height);
-  // grid
-  mctx.strokeStyle='rgba(38,51,64,.6)'; mctx.lineWidth=1;
-  for(let gx=0;gx<map.width;gx+=SCALE){ mctx.beginPath();mctx.moveTo(gx,0);mctx.lineTo(gx,map.height);mctx.stroke(); }
-  for(let gy=0;gy<map.height;gy+=SCALE){ mctx.beginPath();mctx.moveTo(0,gy);mctx.lineTo(map.width,gy);mctx.stroke(); }
-  const c=toScreen(0,0);
-  // safety tube (approx)
-  mctx.strokeStyle='rgba(53,196,232,.5)'; mctx.setLineDash([4,4]);
-  mctx.beginPath(); mctx.arc(c.x,c.y,0.4*SCALE,0,7); mctx.stroke(); mctx.setLineDash([]);
-  // scan obstacles (robot frame: forward=+x, left=+y)
-  mctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--red');
-  scanPts.forEach(([fx,fy])=>{ const s=toScreen(fx,fy); mctx.beginPath();mctx.arc(s.x,s.y,2,0,7);mctx.fill(); });
-  // waypoints + trail
-  if(waypoints.length){
-    mctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--cyan'); mctx.lineWidth=2; mctx.beginPath();
-    let first=true;
-    waypoints.forEach(([wx,wy])=>{ const L=toLocal(wx,wy), s=toScreen(L.f,L.l);
-      if(first){mctx.moveTo(c.x,c.y);first=false;} mctx.lineTo(s.x,s.y); });
-    mctx.stroke();
-    waypoints.forEach(([wx,wy],i)=>{ const L=toLocal(wx,wy), s=toScreen(L.f,L.l);
-      const last=i===waypoints.length-1;
-      mctx.fillStyle=last?getComputedStyle(document.documentElement).getPropertyValue('--green'):getComputedStyle(document.documentElement).getPropertyValue('--cyan');
-      mctx.beginPath();mctx.arc(s.x,s.y,last?6:4,0,7);mctx.fill(); });
-  }
-  // robot (triangle pointing up = forward)
-  mctx.save(); mctx.translate(c.x,c.y);
-  mctx.fillStyle='#fff'; mctx.beginPath();
-  mctx.moveTo(0,-10); mctx.lineTo(7,8); mctx.lineTo(-7,8); mctx.closePath(); mctx.fill();
-  mctx.restore();
-  requestAnimationFrame(drawMap);
+// ================= language toggle =================
+const setParamsSrv=new ROSLIB.Service({ros, name:'/gego_gemma_orchestrator/set_parameters', serviceType:'rcl_interfaces/srv/SetParameters'});
+function setLanguage(code){
+  currentLang=code;
+  const en=document.getElementById('lang_en'), hi=document.getElementById('lang_hi');
+  en.className='px-3 h-full '+(code==='en'?'bg-surface-variant text-primary':'text-on-surface-variant hover:bg-surface-variant/60 transition');
+  hi.className='px-3 h-full '+(code==='hi'?'bg-surface-variant text-primary':'text-on-surface-variant hover:bg-surface-variant/60 transition');
+  const name = code==='hi'?'Hindi':'English';
+  const req=new ROSLIB.ServiceRequest({ parameters:[{ name:'speak_language', value:{
+    type:4, bool_value:false, integer_value:0, double_value:0, string_value:name,
+    byte_array_value:[], bool_array_value:[], integer_array_value:[], double_array_value:[], string_array_value:[] }}]});
+  setParamsSrv.callService(req, ()=>{}, ()=>{});
+  gegoVoice=pickVoice();
 }
-requestAnimationFrame(drawMap);
+document.getElementById('lang_en').onclick=()=>setLanguage('en');
+document.getElementById('lang_hi').onclick=()=>setLanguage('hi');
 
-// ---------- text command ----------
-const cmdIn=document.getElementById('cmd_in');
-document.getElementById('send').onclick=()=>{ sendCommand(cmdIn.value); cmdIn.value=''; };
-cmdIn.addEventListener('keydown',e=>{ if(e.key==='Enter'){ sendCommand(cmdIn.value); cmdIn.value=''; }});
-document.getElementById('halt_btn').onclick=halt;
+// ================= TTS (browser) =================
+let gegoVoice=null;
+function pickVoice(){ const vs=(window.speechSynthesis&&speechSynthesis.getVoices())||[]; if(!vs.length)return null;
+  const want=currentLang==='hi'?'hi':'en';
+  const score=v=>{ const n=v.name.toLowerCase(); let s=0; if(v.lang&&v.lang.toLowerCase().startsWith(want))s+=6;
+    if(n.includes('google'))s+=4; if(n.includes('natural')||n.includes('neural')||n.includes('online'))s+=3; if(v.localService===false)s+=1; return s; };
+  return vs.slice().sort((a,b)=>score(b)-score(a))[0]||null; }
+if(window.speechSynthesis){ speechSynthesis.onvoiceschanged=()=>{gegoVoice=pickVoice();}; gegoVoice=pickVoice(); }
+function speak(t){ if(!(ttsOn&&window.speechSynthesis))return; try{ if(!gegoVoice)gegoVoice=pickVoice();
+  const u=new SpeechSynthesisUtterance(t.replace(/^[❓\s]+/,'')); if(gegoVoice)u.voice=gegoVoice;
+  u.lang=currentLang==='hi'?'hi-IN':'en-US'; u.rate=1; u.pitch=1; speechSynthesis.cancel(); speechSynthesis.speak(u);
+}catch(e){} }
+document.getElementById('mute').onclick=()=>{ ttsOn=!ttsOn; document.getElementById('mute').innerHTML=`<span class="mate text-[20px]">${ttsOn?'volume_up':'volume_off'}</span>`; };
 
-// ---------- voice: browser speech-to-text -> text ----------
-const micBtn=document.getElementById('mic');
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-if(SR){
-  const rec=new SR(); rec.lang='en-US'; rec.interimResults=false; rec.maxAlternatives=1;
-  let listening=false;
-  micBtn.onclick=()=>{ if(listening){ rec.stop(); } else { try{ rec.start(); }catch(e){} } };
-  rec.onstart=()=>{ listening=true; micBtn.classList.add('rec'); cmdIn.placeholder='Listening…'; };
-  rec.onend  =()=>{ listening=false; micBtn.classList.remove('rec'); cmdIn.placeholder='Type a command…'; };
-  rec.onresult=e=>{ const txt=e.results[0][0].transcript; cmdIn.value=txt; sendCommand(txt); cmdIn.value=''; };
-  rec.onerror =e=>{ setFeedback('Voice error: '+e.error); };
-} else {
-  micBtn.onclick=()=>setFeedback('Speech recognition not supported in this browser.');
-  micBtn.style.opacity=.5;
-}
+// ================= mic (browser speech-to-text, fallback when no ASR node) =================
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition; const micBtn=document.getElementById('mic');
+if(SR){ const rec=new SR(); rec.interimResults=false; rec.maxAlternatives=1; let on=false;
+  micBtn.onclick=()=>{ rec.lang=currentLang==='hi'?'hi-IN':'en-US'; if(on)rec.stop(); else{ try{rec.start()}catch(e){} } };
+  rec.onstart=()=>{on=true; micBtn.classList.add('rec');}; rec.onend=()=>{on=false; micBtn.classList.remove('rec');};
+  rec.onresult=e=>{ send(e.results[0][0].transcript); };
+} else { micBtn.onclick=()=>addMsg('gego','(Voice input needs the offline ASR node or a supported browser.)'); }
 
-// reflect chosen model in the chip (best-effort; static hint)
-document.getElementById('brain_chip').textContent = 'brain: gemma3:4b';
+setStatus('IDLE');
 </script>
 </body>
 </html>

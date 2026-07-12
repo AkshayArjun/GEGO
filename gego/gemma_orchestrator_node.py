@@ -32,6 +32,7 @@ from geometry_msgs.msg import PoseArray, Pose
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan, Image
 from std_msgs.msg import String, Float32MultiArray
+from rcl_interfaces.msg import SetParametersResult
 
 from . import mock_planner
 
@@ -57,7 +58,10 @@ SYSTEM_PROMPT = (
     "- CHAT: the operator is asking or chatting (e.g. 'what do you see?', 'where are you?'). "
     "Describe the scene from the camera or answer them. NO movement.\n"
     "- PLAN: the operator wants to go somewhere or to an object you CAN currently see. Give "
-    "'trajectory_waypoints' (odom frame) and, for an object, a 'target' region.\n"
+    "'trajectory_waypoints' -- 3 to 4 control points (odom frame) -- and, for an object, a "
+    "'target' region. A spline is fitted through your points and a safety controller avoids fine "
+    "obstacles, so give the STRATEGIC route: to pass an obstacle, add ONE intermediate point "
+    "offset toward the side that has FREE space (a larger sector depth).\n"
     "- SEARCH: the operator refers to an object you do NOT currently see. Say you'll look "
     "around and set 'search_for'. The system will rotate the robot and ask you again with new views.\n"
     "- ASK: the request is ambiguous (e.g. several matching objects). Put the question in 'question'.\n"
@@ -67,7 +71,9 @@ SYSTEM_PROMPT = (
     "Lidar 'sector depth' is the nearest obstacle distance (m) per heading (0deg=front, +left). "
     "NEVER place a waypoint farther than the sector depth in that direction -- that is a wall. "
     "The target object is the GOAL, not an obstacle; everything else is an obstacle. "
-    "Keep waypoints sparse (2-4); the nervous system fills in and avoids fine obstacles.\n\n"
+    "Keep waypoints sparse (3-4). trajectory_waypoints MUST be REAL numbers you compute from the "
+    "pose, the object's bearing, and depth -- NEVER null, empty, or placeholders. If you truly "
+    "cannot compute a route, use intent ASK instead of a null plan.\n\n"
     "Respond with ONLY one JSON object, no markdown. Include 'intent' and 'speech' always, plus "
     "only the fields relevant to the intent:\n"
     '{"reasoning":"brief thoughts","intent":"CHAT|PLAN|SEARCH|ASK|HALT","speech":"reply to operator",'
@@ -79,6 +85,10 @@ SYSTEM_PROMPT = (
     'Operator "go to the trash can" (visible front-left, +30deg depth 1.6) -> {"reasoning":"trash '
     'can front-left ~1.5m","intent":"PLAN","speech":"Heading to the trash can.",'
     '"trajectory_waypoints":[[2.3,0.6],[2.9,1.1]],"target":{"label":"trash can","x":3.0,"y":1.2,"radius":0.3}}\n'
+    'Operator "go around the obstacle using the space on my left" (pose [1,0,0]; front +0deg depth '
+    '0.8 = obstacle ahead; left +90deg depth 2.2 = open) -> {"reasoning":"obstacle ~0.8m ahead, left '
+    'is open; route out to the left, forward past it, then back in","intent":"PLAN","speech":"Going '
+    'around it to the left.","trajectory_waypoints":[[1.4,0.7],[2.2,0.9],[3.0,0.3]]}\n'
     'Operator "find the yellow toolbox" (not in view) -> {"reasoning":"not in current frame","intent":'
     '"SEARCH","speech":"I don\'t see a yellow toolbox from here -- let me look around.","search_for":"yellow toolbox"}\n'
     'Operator "go to the box" (two boxes visible) -> {"reasoning":"two candidate boxes","intent":"ASK",'
@@ -92,24 +102,30 @@ def yaw_from_quat(q) -> float:
     return math.atan2(siny, cosy)
 
 
-def scan_sectors(msg: LaserScan, n=N_SECTORS):
-    """Nearest obstacle distance per angular sector, as a compact dict for the prompt."""
-    sectors = [math.inf] * n
+# 8 named directions in the robot frame (0=front, +left), by 45deg bucket index
+_DIR_NAMES = {0: 'front', 1: 'front-left', 2: 'left', 3: 'back-left', 4: 'back',
+              -4: 'back', -3: 'back-right', -2: 'right', -1: 'front-right'}
+_DIR_ORDER = ['front', 'front-left', 'front-right', 'left', 'right',
+              'back-left', 'back-right', 'back']
+
+
+def scan_sectors(msg: LaserScan):
+    """Nearest obstacle distance (m) per NAMED direction -- intuitive for the model."""
+    near = {}
     for i, r in enumerate(msg.ranges):
         if r is None or math.isnan(r) or math.isinf(r):
             continue
         if r < msg.range_min or r > msg.range_max:
             continue
-        a = msg.angle_min + i * msg.angle_increment          # -pi..pi
-        idx = int((a + math.pi) / (2 * math.pi) * n) % n
-        sectors[idx] = min(sectors[idx], r)
-    # label sectors by heading (0 = front, +left)
+        a = math.atan2(math.sin(msg.angle_min + i * msg.angle_increment),
+                       math.cos(msg.angle_min + i * msg.angle_increment))
+        idx = int(round(a / (math.pi / 4)))
+        name = _DIR_NAMES.get(idx, 'front')
+        near[name] = min(near.get(name, math.inf), r)
     out = {}
-    for k in range(n):
-        centre = -math.pi + (k + 0.5) * (2 * math.pi / n)
-        deg = int(round(math.degrees(centre)))
-        out[f'{deg:+d}deg'] = ('clear' if math.isinf(sectors[k])
-                               else round(sectors[k], 2))
+    for name in _DIR_ORDER:
+        d = near.get(name, math.inf)
+        out[name] = 'clear' if math.isinf(d) else round(d, 2)
     return out
 
 
@@ -126,11 +142,20 @@ class GemmaOrchestrator(Node):
         # set true if `model` was built from the gego-brain Modelfile (SYSTEM baked in),
         # so we don't resend the big system prompt on every request
         self.declare_parameter('model_has_system', False)
+        # language GEGO SPEAKS in (the 'speech' field). Input stays language-agnostic --
+        # gemma understands any language; we fix the reply language. 'match' = reply in
+        # whatever language the operator used.
+        self.declare_parameter('speak_language', 'Hindi')
+        # low temperature -> deterministic output + far less cross-language drift
+        self.declare_parameter('temperature', 0.15)
         self.ollama_url = self.get_parameter('ollama_url').value
         self.model = self.get_parameter('model').value
         self.use_vision = self.get_parameter('use_vision').value and _HAVE_CV
         self.planner = self.get_parameter('planner').value.lower()
         self.model_has_system = self.get_parameter('model_has_system').value
+        self.speak_language = self.get_parameter('speak_language').value
+        self.temperature = float(self.get_parameter('temperature').value)
+        self.add_on_set_parameters_callback(self._on_set_params)
 
         self.pose = None
         self.scan_msg = None
@@ -161,6 +186,16 @@ class GemmaOrchestrator(Node):
             f'vision={"on" if self.use_vision else "off"}).')
 
     # ------------------------------------------------------------- callbacks
+    def _on_set_params(self, params):
+        """Live-update speak_language / temperature (e.g. from the GUI language toggle)."""
+        for p in params:
+            if p.name == 'speak_language':
+                self.speak_language = str(p.value)
+                self.get_logger().info(f'🌐 speak_language -> {self.speak_language}')
+            elif p.name == 'temperature':
+                self.temperature = float(p.value)
+        return SetParametersResult(successful=True)
+
     def on_odom(self, msg):
         p = msg.pose.pose
         self.pose = (p.position.x, p.position.y, yaw_from_quat(p.orientation))
@@ -226,10 +261,39 @@ class GemmaOrchestrator(Node):
     def build_prompt(self, command):
         x, y, th = self.pose
         depth = scan_sectors(self.scan_msg) if self.scan_msg is not None else 'unavailable'
+        # The operator may speak ANY language (English/Hindi/Indic/mixed) -- understand it.
+        # Keep reasoning and all JSON keys/values in English EXCEPT 'speech'.
+        if str(self.speak_language).lower() == 'match':
+            lang_rule = ("Write the 'speech' field in the SAME language the operator used. "
+                         "Keep 'reasoning' and all other JSON in English.")
+        else:
+            lang_rule = (f"Write the 'speech' field ENTIRELY in {self.speak_language} using its "
+                         f"native script. Use ONLY {self.speak_language} there -- do NOT mix in "
+                         f"words from English, Russian, or any other language. Keep 'reasoning' "
+                         f"and all other JSON fields in English. The operator may speak any "
+                         f"language; understand it regardless.")
+        # explicit blocked / open call-out so the model doesn't route into a wall
+        blocked, openest, open_d = [], None, -1.0
+        if isinstance(depth, dict):
+            for name, d in depth.items():
+                dist = 99.0 if d == 'clear' else float(d)
+                if dist < 0.8:
+                    blocked.append(name)
+                if dist > open_d:
+                    open_d, openest = dist, name
+        obstacle_line = (
+            f"Obstacle distance (m) per direction: {json.dumps(depth)}. "
+            f"BLOCKED (do NOT route here): {blocked or 'none'}. "
+            f"Most open direction: {openest}. Steer the route through open space.")
         context = (
+            f"{lang_rule}\n"
             f"Operator: {command}\n"
             f"Robot pose [x, y, theta_rad]: [{x:.2f}, {y:.2f}, {th:.2f}]\n"
-            f"Lidar depth by sector (m): {json.dumps(depth)}")
+            f"{obstacle_line}")
+        # crosscheck log: exactly what the model receives (minus the image)
+        self.get_logger().info(
+            f'📤 pose=[{x:.2f},{y:.2f},{th:.2f}] blocked={blocked or "none"} open={openest} '
+            f'depth={json.dumps(depth)}')
         # If the model has the system prompt baked in (gego-brain Modelfile), don't resend it.
         head = '' if self.model_has_system else (SYSTEM_PROMPT + "\n\n")
         return head + context
@@ -383,6 +447,7 @@ class GemmaOrchestrator(Node):
             'prompt': self.build_prompt(command),
             'stream': False,
             'format': 'json',
+            'options': {'temperature': self.temperature},
         }
         has_img = bool(self.use_vision and self.last_image_b64)
         if has_img:

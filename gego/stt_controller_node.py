@@ -27,6 +27,7 @@ from rcl_interfaces.msg import SetParametersResult
 from .core import STTParams, DiffDriveLimits
 from .stt_core import STTController, StuckMonitor
 from .obstacle_from_scan import ObstacleTracker
+from . import trajectory
 
 
 def yaw_from_quat(q) -> float:
@@ -161,7 +162,12 @@ class STTControllerNode(Node):
         if self.pose is None:
             self.get_logger().warn('Trajectory received but no odom yet; ignoring.')
             return
-        wps = self.densify([[self.pose[0], self.pose[1]]] + raw, self.waypoint_spacing)
+        control = [[self.pose[0], self.pose[1]]] + raw
+        wps = trajectory.generate(control, spacing=self.waypoint_spacing,
+                                  start_heading=self.pose[2])
+        if len(wps) < 1:
+            self.get_logger().warn('Trajectory produced no usable waypoints; ignoring.')
+            return
         self.waypoints = wps
         self.wp_index = 0
         self.halted = False
@@ -171,7 +177,7 @@ class STTControllerNode(Node):
         self.ctrl.reset(start, wps[0], self.leg_time(start, wps[0]))
         self.stuck.reset()
         self.get_logger().info(
-            f'🧭 New trajectory: {len(raw)} planned -> {len(wps)} densified waypoint(s).')
+            f'🧭 New trajectory: {len(raw)} control pts -> {len(wps)} spline waypoint(s).')
 
     # --------------------------------------------------------------- helpers
     def densify(self, pts, spacing):
